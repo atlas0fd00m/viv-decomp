@@ -327,3 +327,76 @@ class TestStructuredLoop:
         assert m is not None, f"no while body found:\n{out}"
         body = m.group(1)
         assert "i = (i + 1)" in body, f"body instr not in loop:\n{out}"
+
+
+# ── multi-back-edge natural loop body ──
+
+class TestMultiBackEdgeLoop:
+    """A single loop header with TWO back-edges must include both sources'
+    dominated subgraphs in body_addrs, and record both back-edges."""
+
+    def _make_multi_backedge_graph(self):
+        """entry -> H; H -> A, B; A -> H (back-edge 1), E; B -> H (back-edge 2), E."""
+        entry = BasicBlock(addr=0x1000, is_entry=True)
+        header = BasicBlock(addr=0x2000)
+        a = BasicBlock(addr=0x3000)
+        b = BasicBlock(addr=0x3500)
+        exitb = BasicBlock(addr=0x4000)
+        vi = Var("i")
+
+        entry.instructions = []
+        cond = BinOp(OpType.LT, vi, Const(10))
+        header.instructions = [Branch(condition=cond, true_target=a, false_target=b)]
+        a.instructions = [Assignment(destination=vi, source=BinOp(OpType.ADD, vi, Const(1)))]
+        a.instructions.append(Branch(condition=None, true_target=header))
+        b.instructions = [Assignment(destination=vi, source=BinOp(OpType.SUB, vi, Const(1)))]
+        b.instructions.append(Branch(condition=None, true_target=header))
+        exitb.instructions = []
+
+        entry.successors = [header]
+        header.successors = [a, b]
+        a.successors = [header, exitb]
+        b.successors = [header, exitb]
+        exitb.successors = []
+
+        entry.predecessors = []
+        header.predecessors = [entry, a, b]
+        a.predecessors = [header]
+        b.predecessors = [header]
+        exitb.predecessors = [a, b]
+
+        return BlockGraph(entry_block=entry,
+                          blocks={0x1000: entry, 0x2000: header,
+                                  0x3000: a, 0x3500: b, 0x4000: exitb})
+
+    def test_both_back_edges_recorded(self, ssa):
+        pp = PrettyPrinter("multi_backedge", self._make_multi_backedge_graph(), ssa)
+        pp._compute_dominators()
+        pp._find_natural_loops()
+        assert len(pp._natural_loops) == 1
+        loop = pp._natural_loops[0]
+        assert loop['header'] == 0x2000
+        assert len(loop['back_edges']) == 2
+        assert (0x3000, 0x2000) in loop['back_edges']
+        assert (0x3500, 0x2000) in loop['back_edges']
+
+    def test_both_body_regions_included(self, ssa):
+        pp = PrettyPrinter("multi_backedge", self._make_multi_backedge_graph(), ssa)
+        pp._compute_dominators()
+        pp._find_natural_loops()
+        loop = pp._natural_loops[0]
+        body = loop['body_addrs']
+        assert 0x3000 in body, f"first back-edge source missing: {body}"
+        assert 0x3500 in body, f"second back-edge source missing from body: {body}"
+        assert 0x2000 in body  # header always in body
+
+    def test_second_region_rendered_inside_loop(self, ssa):
+        pp = PrettyPrinter("multi_backedge", self._make_multi_backedge_graph(), ssa)
+        out = pp.generate()
+        import re
+        m = re.search(r"while \([^)]+\) \{(.*?)\}", out, re.S)
+        assert m is not None, f"no while body found:\n{out}"
+        body = m.group(1)
+        # Both the A-region increment and the B-region decrement must live
+        # inside the while body — the B region was previously dropped.
+        assert "i = (i + 1)" in body and "i = (i - 1)" in body, out

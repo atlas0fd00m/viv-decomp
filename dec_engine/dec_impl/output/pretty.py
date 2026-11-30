@@ -582,17 +582,21 @@ class PrettyPrinter:
                 if dst != addr and dst in dom_sets.get(addr, set()):
                     back_edges.append((addr, dst))
         
-        # Group by header and compute bodies
-        loop_map: dict[int, dict] = {}
-        processed: set[int] = set()
-        
+        # Group back-edges by header and compute one body per header.
+        by_header: dict[int, list[int]] = {}
         for src, dst in back_edges:
-            if dst in processed:
-                continue
-            
+            by_header.setdefault(dst, []).append(src)
+        
+        loop_map: dict[int, dict] = {}
+        for dst, sources in by_header.items():
+            # Compute the body as the union of reverse-reachability from ALL
+            # back-edge sources into this header. A header can have several
+            # back-edges (e.g. `break`-style exit branches or multiple body
+            # paths that jump back); each source's dominated subgraph belongs
+            # in the loop body, not just the first one encountered.
             body_addrs: set[int] = {dst}  # Header in body
-            worklist = [src]
-            visited = {dst}
+            worklist = list(sources)
+            visited: set[int] = {dst}
             
             while worklist:
                 node_addr = worklist.pop()
@@ -612,11 +616,10 @@ class PrettyPrinter:
                         pred_addr not in visited):
                         worklist.append(pred_addr)
             
-            processed.add(dst)
             loop_map[dst] = {
                 'header': dst,
                 'body_addrs': body_addrs,
-                'back_edges': [(src, dst)],
+                'back_edges': [(s, dst) for s in sources],
                 'size': len(body_addrs),
             }
         
