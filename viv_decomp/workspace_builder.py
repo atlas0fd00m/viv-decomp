@@ -72,6 +72,38 @@ class WorkspaceGraphBuilder:
             logger.debug("Symbolik lift failed for %x: %s", funcva, exc)
             return None
 
+    def _build_arm_instructions(self, funcva: int, name: str = ""):
+        """Lift real per-instruction ARM IR from a live workspace.
+
+        Vivisect bundles symbolik contexts only for amd64/i386; ARM falls back
+        to a coarse one-block structural graph. Before that fallback we try the
+        deterministic ArmDisasm-based per-instruction lift so ARM functions get
+        real multi-block IR. Returns a BlockGraph, or None on any failure.
+        """
+        try:
+            from viv_decomp.arm_translator import ArmInstructionTranslator, \
+                ArmTranslatorError
+        except ImportError:
+            logger.debug("no viv_decomp.arm_translator module; skipping ARM lift")
+            return None
+        try:
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+
+            arch = self.arch or arch_name_for_workspace(self.vw)
+            if arch is not None and str(arch).lower() not in (
+                    "arm", "armel", "armbe", "armbe8", "arm-little"):
+                # Not ARM — leave to the structural path.
+                return None
+            translator = ArmInstructionTranslator(self.vw, arch=arch)
+            graph = translator.translate(funcva, name=name)
+            return graph
+        except ArmTranslatorError as exc:
+            logger.debug("ARM instruction lift failed for %x: %s", funcva, exc)
+            return None
+        except Exception as exc:  # pragma: no cover
+            logger.debug("ARM instruction lift failed for %x: %s", funcva, exc)
+            return None
+
     def _func_label(self, funcva: int) -> str:
         try:
             nm = self.vw.getName(funcva)
@@ -101,6 +133,14 @@ class WorkspaceGraphBuilder:
             logger.debug("Used symbolik lift for %x (%d blocks)",
                          funcva, len(sym_graph.blocks))
             return sym_graph
+
+        # No symbolik context (e.g. ARM) — try the deterministic per-instruction
+        # ARM lift before falling back to the coarse structural graph.
+        arm_graph = self._build_arm_instructions(funcva, name=name)
+        if arm_graph is not None and arm_graph.blocks:
+            logger.debug("Used ARM per-instruction lift for %x (%d blocks)",
+                         funcva, len(arm_graph.blocks))
+            return arm_graph
 
         try:
             fgraph = vw.getFunctionGraph(funcva)
