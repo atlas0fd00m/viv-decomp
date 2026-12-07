@@ -160,6 +160,24 @@ class TestInstructionLift:
         ir = self.tr._lift(0x1000, op)
         assert isinstance(ir, ReturnInstruction)
 
+    def test_mov_pc_lr_is_return(self):
+        # `mov pc, lr` is the canonical ARM return idiom: writing to PC (r15)
+        # is control flow, not a data move. Must lift to a Return, not pc = lr.
+        op = FakeOp("mov", [make_reg_oper(15), make_reg_oper(14)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, ReturnInstruction)
+
+    def test_movs_pc_lr_is_return(self):
+        op = FakeOp("movs", [make_reg_oper(15), make_reg_oper(14)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, ReturnInstruction)
+
+    def test_mov_r0_lr_still_assignment(self):
+        # A normal move that does NOT write PC remains a data assignment.
+        op = FakeOp("mov", [make_reg_oper(0), make_reg_oper(14)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Assignment)
+
     def test_load_ldr(self):
         op = FakeOp("ldr", [make_reg_oper(1), make_imm_offset(0x10, base_reg=13)])
         ir = self.tr._lift(0x1000, op)

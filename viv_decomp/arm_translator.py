@@ -110,6 +110,15 @@ class ArmInstructionTranslator:
         except Exception:  # pragma: no cover
             return f"r{int(reg)}"
 
+    def _is_pc_oper(self, oper) -> bool:
+        """True if a register operand addresses the PC (r15)."""
+        reg = getattr(oper, "reg", None)
+        if reg is None:
+            return False
+        cname = self._cname(oper)
+        return cname in ("ArmRegOper", "ArmRegScalarOper", "ArmRegShiftRegOper",
+                         "ArmRegShiftImmOper") and int(reg) == 15
+
     def _cname(self, oper) -> str:
         """The class name an operand identifies as (honors fake `cname` attr)."""
         return getattr(oper, "cname", None) or oper.__class__.__name__
@@ -242,6 +251,12 @@ class ArmInstructionTranslator:
         if mnem in _ARITH2 and len(opers) >= 2:
             dst = self._expr_for_oper(opers[0], va)
             src = self._expr_for_oper(opers[1], va)
+            # Writing to PC (r15) is control flow, not a data move. The common
+            # return idiom `mov pc, lr` (and `movs pc, lr`, `mov pc, rN`) jumps
+            # to the return address — lift it as a Return so the function
+            # terminates correctly instead of treating the write as `pc = lr`.
+            if self._is_pc_oper(opers[0]):
+                return ReturnInstruction(address=va, mnemonic=mnem)
             if dst is None or src is None:
                 return self._side_effect(va, mnem, opers)
             return Assignment(destination=dst, source=src, address=va,
