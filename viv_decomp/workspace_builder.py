@@ -60,6 +60,18 @@ class WorkspaceGraphBuilder:
             import dec_engine.dec_impl.ir.builder as _irbuilder
 
             selector = _archsel.ArchSelector(arch=self.arch)
+            # Only use the symbolik path when the detected arch has a NATIVE
+            # symbolik context class. `ArchSelector.context_class()` always falls
+            # back to the default arch, so check the detected arch directly. For
+            # archs with no native context (ARM, AArch64, ...) we skip the
+            # symbolik path so the deterministic per-instruction lift wins
+            # instead of silently lifting with a wrong-default arch's registers.
+            detected = self.arch or \
+                _archsel.arch_name_for_workspace(self.vw)
+            if detected and _archsel.symbolik_context_for_arch(detected) is None:
+                logger.debug("No native symbolik context for arch=%r; "
+                             "skipping symbolik lift", detected)
+                return None
             ctx = selector.instantiate(self.vw)
             if ctx is None:
                 logger.debug("No symbolik context for arch=%r", self.arch)
@@ -70,6 +82,71 @@ class WorkspaceGraphBuilder:
             return _irbuilder.EffectsBuilder(funcva).build(sgraph, func_name=label)
         except Exception as exc:  # pragma: no cover
             logger.debug("Symbolik lift failed for %x: %s", funcva, exc)
+            return None
+
+    def _build_arm_instructions(self, funcva: int, name: str = ""):
+        """Lift real per-instruction ARM IR from a live workspace.
+
+        Vivisect bundles symbolik contexts only for amd64/i386; ARM falls back
+        to a coarse one-block structural graph. Before that fallback we try the
+        deterministic ArmDisasm-based per-instruction lift so ARM functions get
+        real multi-block IR. Returns a BlockGraph, or None on any failure.
+        """
+        try:
+            from viv_decomp.arm_translator import ArmInstructionTranslator, \
+                ArmTranslatorError
+        except ImportError:
+            logger.debug("no viv_decomp.arm_translator module; skipping ARM lift")
+            return None
+        try:
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+
+            arch = self.arch or arch_name_for_workspace(self.vw)
+            if arch is not None and str(arch).lower() not in (
+                    "arm", "armel", "armbe", "armbe8", "arm-little"):
+                # Not ARM — leave to the structural path.
+                return None
+            translator = ArmInstructionTranslator(self.vw, arch=arch)
+            graph = translator.translate(funcva, name=name)
+            return graph
+        except ArmTranslatorError as exc:
+            logger.debug("ARM instruction lift failed for %x: %s", funcva, exc)
+            return None
+        except Exception as exc:  # pragma: no cover
+            logger.debug("ARM instruction lift failed for %x: %s", funcva, exc)
+            return None
+
+    def _build_a64_instructions(self, funcva: int, name: str = ""):
+        """Lift real per-instruction AArch64 IR from a live workspace.
+
+        Vivisect bundles symbolik contexts only for amd64/i386 and its bundled
+        envi aarch64 disassembler is broken, so before the coarse structural
+        fallback we try the deterministic capstone-based per-instruction lift
+        so AArch64 functions get real multi-block IR. Returns a BlockGraph, or
+        None on any failure.
+        """
+        try:
+            from viv_decomp.a64_translator import A64InstructionTranslator, \
+                A64TranslatorError
+        except ImportError:
+            logger.debug("no viv_decomp.a64_translator module; skipping A64 lift")
+            return None
+        try:
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+
+            arch = self.arch or arch_name_for_workspace(self.vw)
+            if arch is not None and str(arch).lower() not in (
+                    "a64", "arm64", "aarch64", "armv8"):
+                # Not AArch64 — leave to the ARM or structural path.
+                return None
+            translator = A64InstructionTranslator(self.vw, arch=arch)
+            graph = translator.translate(funcva, name=name)
+            return graph
+        except A64TranslatorError as exc:
+            logger.debug("A64 instruction lift failed for %x: %s", funcva, exc)
+            return None
+        except Exception as exc:  # pragma: no cover
+            logger.debug("A64 instruction lift failed for %x: %s", funcva, exc)
             return None
 
     def _func_label(self, funcva: int) -> str:
@@ -101,6 +178,22 @@ class WorkspaceGraphBuilder:
             logger.debug("Used symbolik lift for %x (%d blocks)",
                          funcva, len(sym_graph.blocks))
             return sym_graph
+
+        # No symbolik context (e.g. ARM) — try the deterministic per-instruction
+        # ARM lift before falling back to the coarse structural graph.
+        arm_graph = self._build_arm_instructions(funcva, name=name)
+        if arm_graph is not None and arm_graph.blocks:
+            logger.debug("Used ARM per-instruction lift for %x (%d blocks)",
+                         funcva, len(arm_graph.blocks))
+            return arm_graph
+
+        # No ARM lift either — try the deterministic AArch64 per-instruction
+        # lift before the structural fallback.
+        a64_graph = self._build_a64_instructions(funcva, name=name)
+        if a64_graph is not None and a64_graph.blocks:
+            logger.debug("Used A64 per-instruction lift for %x (%d blocks)",
+                         funcva, len(a64_graph.blocks))
+            return a64_graph
 
         try:
             fgraph = vw.getFunctionGraph(funcva)
