@@ -1,12 +1,12 @@
 # viv-decomp — Project State (S1–S8 progress)
 
-Handoff doc for resuming work on the decompiler. Last updated after the S8
-live-workspace symbolik lift + real-binary validation.
+Handoff doc for resuming work on the decompiler.
 
-## Active branch & git state
-- **Current branch:** `s8-neural-types` (last work: dependency-free ML type inferrer)
-- Test suite: **512/512 passing**
-- PR#17 (open): real-corpus benchmark; PR#18 (open): neural type inference
+## Current (2026-12-09) active branch & git state
+- **Branch for last work:** `s8-mips-translator` → **PR#52 open**
+  (per-instruction MIPS32 lift via capstone; multi-arch Symboliks backlog).
+- Open PRs (unmerged): #43, #46, #47, #48, #49, #50, #51, #52.
+- Test suite: **559/559 passing** (baseline 555 + 4 endianness MIPS tests).
 
 ## Branch map / PRs
 | Branch | Contents | PR |
@@ -87,6 +87,16 @@ Run: `python tests/benchmarks/run_real_benchmark.py --limit 15 --bin /bin/true`
 `dec_engine/dec_impl/ml/` (dependency-free): features from IR (widths, memaddr,
 call-arg, ptr-src, cmp-const) → pure-Python logistic regression (binary + one-vs-rest)
 → `NeuralTypeInferer` + plugin pass. `getSymbolikGraph` feeds EffectsBuilder → IR.
+
+## Per-instruction MIPS lift (PR#52)
+Vivisect has NO MIPS support (no symbolik context, ELF parser rejects
+e_machine==8). `viv_decomp/mips_translator.py` lifts real MIPS32 via capstone
+(already a dep), endianness from arch name (mipsel/mipsle/le = little —
+"mipsel" ends "el", not "le"). Wired in
+`workspace_builder._build_mips_instructions`; `_build_symbolik` skips archs
+with no native context to prevent wrong-arch fallback. Real mipsel kernel
+.text → 333 blocks/3929 IR via builder. 559/559 pass.
+Open PR#52 (self-review 6259847841).
 
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
