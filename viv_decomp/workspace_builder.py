@@ -60,6 +60,16 @@ class WorkspaceGraphBuilder:
             import dec_engine.dec_impl.ir.builder as _irbuilder
 
             selector = _archsel.ArchSelector(arch=self.arch)
+            detected = self.arch or \
+                _archsel.arch_name_for_workspace(self.vw)
+            if detected and _archsel.symbolik_context_for_arch(detected) is None:
+                # Architectures with no native Vivisect symbolik context (ARM,
+                # AArch64, MIPS, ...) would otherwise be silently lifted with a
+                # wrong-default arch's registers (amd64). Skip so the
+                # deterministic per-instruction lift wins instead.
+                logger.debug("No native symbolik context for arch=%r; "
+                             "skipping symbolik lift", detected)
+                return None
             ctx = selector.instantiate(self.vw)
             if ctx is None:
                 logger.debug("No symbolik context for arch=%r", self.arch)
@@ -70,6 +80,39 @@ class WorkspaceGraphBuilder:
             return _irbuilder.EffectsBuilder(funcva).build(sgraph, func_name=label)
         except Exception as exc:  # pragma: no cover
             logger.debug("Symbolik lift failed for %x: %s", funcva, exc)
+            return None
+
+    def _build_mips_instructions(self, funcva: int, name: str = ""):
+        """Lift real per-instruction MIPS IR from a live workspace.
+
+        Vivisect bundles symbolik contexts only for amd64/i386 and ships no
+        MIPS disassembler (its ELF parser rejects e_machine 8), so before the
+        structural fallback we try the deterministic capstone-based
+        per-instruction lift so MIPS functions get real multi-block IR.
+        Returns a BlockGraph, or None on any failure.
+        """
+        try:
+            from viv_decomp.mips_translator import MipsInstructionTranslator, \
+                MipsTranslatorError
+        except ImportError:
+            logger.debug("no viv_decomp.mips_translator module; skipping MIPS lift")
+            return None
+        try:
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+
+            arch = self.arch or arch_name_for_workspace(self.vw)
+            if arch is not None and str(arch).lower() not in (
+                    "mips", "mipsel", "mips-be", "mips-le"):
+                # Not MIPS — leave to the ARM/A64 or structural path.
+                return None
+            translator = MipsInstructionTranslator(self.vw, arch=arch)
+            graph = translator.translate(funcva, name=name)
+            return graph
+        except MipsTranslatorError as exc:
+            logger.debug("MIPS instruction lift failed for %x: %s", funcva, exc)
+            return None
+        except Exception as exc:  # pragma: no cover
+            logger.debug("MIPS instruction lift failed for %x: %s", funcva, exc)
             return None
 
     def _func_label(self, funcva: int) -> str:
@@ -101,6 +144,15 @@ class WorkspaceGraphBuilder:
             logger.debug("Used symbolik lift for %x (%d blocks)",
                          funcva, len(sym_graph.blocks))
             return sym_graph
+
+        # No symbolik context (e.g. MIPS) — try the deterministic
+        # per-instruction MIPS lift before falling back to the coarse
+        # structural graph.
+        mips_graph = self._build_mips_instructions(funcva, name=name)
+        if mips_graph is not None and mips_graph.blocks:
+            logger.debug("Used MIPS per-instruction lift for %x (%d blocks)",
+                         funcva, len(mips_graph.blocks))
+            return mips_graph
 
         try:
             fgraph = vw.getFunctionGraph(funcva)
