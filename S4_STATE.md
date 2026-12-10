@@ -1,12 +1,12 @@
 # viv-decomp — Project State (S1–S8 progress)
 
 Handoff doc for resuming work on the decompiler. Last updated after the S8
-live-workspace symbolik lift + real-binary validation.
+per-instruction PowerPC lift + real-binary validation.
 
 ## Active branch & git state
-- **Current branch:** `s8-neural-types` (last work: dependency-free ML type inferrer)
-- Test suite: **512/512 passing**
-- PR#17 (open): real-corpus benchmark; PR#18 (open): neural type inference
+- **Current branch:** `s8-ppc-translator` (PR#53 open; per-instruction PPC32 lift)
+- Test suite: **561/561 passing** (530 baseline + 31 PPC tests) on PR#53 head
+- Open PRs (unmerged): #43, #46, #47, #48, #49, #50, #51, #52, #53
 
 ## Branch map / PRs
 | Branch | Contents | PR |
@@ -87,6 +87,20 @@ Run: `python tests/benchmarks/run_real_benchmark.py --limit 15 --bin /bin/true`
 `dec_engine/dec_impl/ml/` (dependency-free): features from IR (widths, memaddr,
 call-arg, ptr-src, cmp-const) → pure-Python logistic regression (binary + one-vs-rest)
 → `NeuralTypeInferer` + plugin pass. `getSymbolikGraph` feeds EffectsBuilder → IR.
+
+## Per-instruction PowerPC lift (PR#53, 2026-12-10)
+Vivisect has NO PowerPC support: no symbolik context (only amd64/i386) and its
+ELF parser rejects e_machine 20. `viv_decomp/ppc_translator.py` lifts real
+32-bit PPC via capstone (already a dep), endianness from arch name
+(ppc/powerpc/-be = big, -le/ppc64le/powerpcle = little). Call/return by
+MNEMONIC not capstone groups (capstone puts all branch-family insns in jump
+group; `blr` has no operand). `mr dst,src` move, li/lis imm, addi/add/sub/mullw
+binops, lwz/lhz/lbz loads + stw/sth/stb stores (base+disp MemRef), mflr/mtlr/
+mfctr/mtctr. `_build_ppc_instructions` wired before structural fallback;
+`_build_symbolik` skips archs w/o native context to prevent amd64-register
+garbage. Real big-endian PPC32 static busybox (1.17MB) decompiles end-to-end
+via WorkspaceGraphBuilder (2 blocks/26 instr, quality pass). 561/561 passing
+(+31 PPC tests). Open PR#53 (self-review 6282087130).
 
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
