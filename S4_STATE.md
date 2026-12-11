@@ -88,6 +88,25 @@ Run: `python tests/benchmarks/run_real_benchmark.py --limit 15 --bin /bin/true`
 call-arg, ptr-src, cmp-const) → pure-Python logistic regression (binary + one-vs-rest)
 → `NeuralTypeInferer` + plugin pass. `getSymbolikGraph` feeds EffectsBuilder → IR.
 
+## Per-instruction RISC-V lift (PR#54, 2026-12-11)
+Vivisect has NO RISC-V support: no symbolik context (only amd64/i386), ELF
+parser rejects e_machine 243. `viv_decomp/riscv_translator.py` lifts real
+RV32 via capstone (already a dep) — CS_ARCH_RISCV / CS_MODE_RISCV32, always
+little-endian. KEY: call/return by MNEMONIC+operands, not capstone groups
+(capstone 5.x RISC-V group tagging is broken: `ret` lands in the CALL group).
+`ret` / `jalr x0,0(ra)` → ReturnInstruction; `jal ra,off` → direct Call;
+`jalr ra,off(rs)` → indirect Call (callee = base reg Var). Branches: RISC-V
+branch/jal immediates are PC-relative signed offsets (capstone does NOT
+resolve like MIPS) → absolute target = insn.address + imm. mv/li/lui/auipc
+immediates; addi/add/sub/mul/and/or/xor/shift binops; lw/lb/lh loads +
+sw/sb/sh stores via base+disp MemRef; unmapped (beq/bne/blt/compare/CSR/
+syscall) → SideEffect never dropped. `_build_riscv_instructions` wired in
+`workspace_builder` before structural fallback; `_build_symbolik` skips archs
+w/o native context (selector now returns None for riscv). Real RV32 ELF
+cross-compiled (riscv64-unknown-elf-gcc -march=rv32im): `mul_then_add`
+decompiles → `a6=(a5*a6); a6=(a6+7); ret` with frame prologue/epilogue. 556/556
+passing (+26 RISC-V tests). Open PR#54.
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).

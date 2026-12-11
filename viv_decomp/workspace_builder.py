@@ -81,6 +81,34 @@ class WorkspaceGraphBuilder:
             pass
         return f"func_{funcva:x}"
 
+    def _build_riscv_instructions(self, funcva: int, name: str = ""):
+        """Lift real RISC-V instructions via the capstone RISC-V translator.
+
+        Vivisect has no RISC-V symbolik context (only amd64/i386) and its
+        ELF parser rejects e_machine 243. The capstone translator lifts
+        per-instruction IR from the workspace's live memory.
+        """
+        try:
+            from viv_decomp.riscv_translator import RiscvInstructionTranslator, \
+                RiscvTranslatorError
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+        except ImportError:
+            logger.debug("no viv_decomp.riscv_translator module; skipping RISC-V lift")
+            return None
+
+        arch = self.arch or arch_name_for_workspace(self.vw)
+        if arch is not None and str(arch).lower() not in (
+                "riscv", "riscv32", "riscv64", "rv32", "rv64",
+                "riscv32le", "riscv64le"):
+            return None
+
+        translator = RiscvInstructionTranslator(self.vw, arch=arch)
+        try:
+            return translator.translate(funcva, name=name)
+        except RiscvTranslatorError as exc:
+            logger.debug("RISC-V lift failed for %x: %s", funcva, exc)
+            return None
+
     def get_graph(self, funcva: int, name: str = "") -> BlockGraph:
         """Build a BlockGraph from vw.getFunctionGraph(funcva).
 
@@ -101,6 +129,14 @@ class WorkspaceGraphBuilder:
             logger.debug("Used symbolik lift for %x (%d blocks)",
                          funcva, len(sym_graph.blocks))
             return sym_graph
+
+        # RISC-V: no native symbolik context, use the capstone per-instruction
+        # lift (before the structural fallback) so real instructions appear.
+        rv_graph = self._build_riscv_instructions(funcva, name=name)
+        if rv_graph is not None and rv_graph.blocks:
+            logger.debug("Used RISC-V lift for %x (%d blocks)",
+                         funcva, len(rv_graph.blocks))
+            return rv_graph
 
         try:
             fgraph = vw.getFunctionGraph(funcva)

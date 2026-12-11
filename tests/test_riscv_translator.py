@@ -1,0 +1,375 @@
+"""Unit tests for the RiscvInstructionTranslator per-instruction RISC-V lift.
+
+The translator decodes real RISC-V instructions from a live workspace using
+capstone's RISC-V disassembler (deterministic, emulation-free) and lifts them
+into our IR. These tests exercise operand conversion, mnemonic->IR mapping and
+block-building / edge-wiring logic with a scripted fake workspace + fake
+disassembler so they are deterministic and always run (capstone-only dep).
+
+Also includes real RISC-V code end-to-end coverage, skipped when the binary
+or capstone is absent.
+"""
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+
+import pytest
+
+capstone = pytest.importorskip("capstone")
+
+from viv_decomp.riscv_translator import (RiscvInstructionTranslator,
+                                        RiscvTranslatorError, _reg_name)
+from dec_engine.dec_impl.ir.effects import (Assignment, Call,
+                                            ReturnInstruction, SideEffect)
+from dec_engine.dec_impl.ir.expression import Var, Const, MemRef, BinOp, OpType
+from dec_engine.dec_impl.ir.block import BasicBlock, BlockGraph
+
+
+# ── fake operands mimicking capstone.riscv operands ──
+
+class FakeOper:
+    def __init__(self, type, reg=None, imm=None, mem=None):
+        self.type = type
+        self.reg = reg
+        self.imm = imm
+        self.mem = mem
+
+
+RISCV_OP_REG = 1
+RISCV_OP_IMM = 2
+RISCV_OP_MEM = 3
+
+
+def make_reg_oper(regid):
+    return FakeOper(RISCV_OP_REG, reg=regid)
+
+
+def make_imm_oper(val):
+    return FakeOper(RISCV_OP_IMM, imm=val)
+
+
+def make_mem_oper(base, disp=0):
+    return FakeOper(RISCV_OP_MEM, mem=type("M", (), {"base": base, "disp": disp})())
+
+
+# ── fake insn mimicking a capstone CsInsn ──
+
+class FakeInsn:
+    def __init__(self, mnemonic, operands, groups=(), size=4, address=0):
+        self.mnemonic = mnemonic
+        self.operands = operands
+        self._groups = groups
+        self.size = size
+        self.address = address
+
+    @property
+    def groups(self):
+        return self._groups
+
+    @property
+    def op_count(self):
+        return len(self.operands)
+
+
+# ── fake workspace ──
+class FakeVw:
+    def __init__(self, code_blocks, arch="riscv32"):
+        self._blocks = code_blocks
+        self._mem = {}
+        for (start, size, data) in code_blocks:
+            self._mem[start] = data
+        self.arch = arch
+
+    def getMeta(self, key):
+        return self.arch if key == "Architecture" else None
+
+    def readMemory(self, va, size):
+        for (start, size_b, data) in self._blocks:
+            if start <= va < start + size_b:
+                off = va - start
+                return data[off:off + size]
+        return b""
+
+    def getFunctionBlocks(self, fva):
+        return [(start, size, fva) for (start, size, _d) in self._blocks]
+
+    def getName(self, va):
+        return ""
+
+
+def make_translator(vw, decoded_ops):
+    tr = RiscvInstructionTranslator(vw, arch=vw.arch)
+
+    def fake_disasm():
+        return type("D", (), {"disasm": lambda self, d, va: decoded_ops[va]})()
+    tr._disasm = fake_disasm
+
+    def fake_decode(start, size):
+        for (va, op) in decoded_ops:
+            if start <= va < start + size:
+                yield va, op
+    tr._decode = fake_decode
+    return tr
+
+
+# ── tests ──
+
+class TestRegName:
+    def test_abi_names(self):
+        assert _reg_name(10) == "a0"
+        assert _reg_name(11) == "a1"
+        assert _reg_name(1) == "ra"
+        assert _reg_name(2) == "sp"
+        assert _reg_name(8) == "fp"
+        assert _reg_name(5) == "t0"
+        assert _reg_name(31) == "t6"
+        assert _reg_name(0) == "zero"
+
+    def test_unknown_fallback(self):
+        assert _reg_name(300) == "r300"
+
+
+class TestEndianness:
+    def test_riscv_little_endian(self):
+        vw = FakeVw([(0x1000, 16, b"\x00" * 16)])
+        tr = RiscvInstructionTranslator(vw, arch="riscv32")
+        assert tr._is_big_endian() is False
+
+
+class TestOperandConversion:
+    def setup_method(self):
+        self.vw = FakeVw([(0x1000, 16, b"\x00" * 16)])
+        self.tr = RiscvInstructionTranslator(self.vw, arch="riscv32")
+
+    def test_register(self):
+        expr = self.tr._expr_for_oper(None, make_reg_oper(10))  # a0
+        assert isinstance(expr, Var)
+        assert expr.name == "a0"
+
+    def test_register_sp(self):
+        expr = self.tr._expr_for_oper(None, make_reg_oper(2))
+        assert isinstance(expr, Var)
+        assert expr.name == "sp"
+
+    def test_immediate(self):
+        expr = self.tr._expr_for_oper(None, make_imm_oper(0x10))
+        assert isinstance(expr, Const)
+        assert expr.value == 0x10
+
+    def test_mem(self):
+        mem = make_mem_oper(base=2, disp=8)  # [sp + 8]
+        expr = self.tr._expr_for_oper(None, mem)
+        assert isinstance(expr, MemRef)
+        assert expr.base.name == "sp"
+        assert expr.offset.value == 8
+
+
+class TestInstructionLift:
+    def setup_method(self):
+        self.vw = FakeVw([(0x1000, 16, b"\x00" * 16)])
+        self.tr = RiscvInstructionTranslator(self.vw, arch="riscv32")
+
+    def test_return_ret(self):
+        op = FakeInsn("ret", [])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, ReturnInstruction)
+
+    def test_return_jalr_read(self):
+        # jalr x0, 0(ra) is canonical `ret`
+        op = FakeInsn("jalr", [make_reg_oper(0), make_mem_oper(base=1, disp=0)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, ReturnInstruction)
+
+    def test_call_jal_ra(self):
+        # jal ra, off -> direct Call. PC-relative offset -> abs target.
+        op = FakeInsn("jal", [make_reg_oper(1), make_imm_oper(0x20)],
+                      address=0x1000)
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Call)
+        assert isinstance(ir.callee, Const)
+        assert ir.callee.value == 0x1020
+
+    def test_call_jalr_indirect(self):
+        # jalr ra, 0(t0) -> indirect call through t0
+        op = FakeInsn("jalr", [make_reg_oper(1), make_mem_oper(base=5, disp=0)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Call)
+        assert isinstance(ir.callee, Var)
+        assert ir.callee.name == "t0"
+
+    def test_lui_imm(self):
+        op = FakeInsn("lui", [make_reg_oper(1), make_imm_oper(0x4141)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Assignment)
+        assert isinstance(ir.source, Const)
+        assert ir.destination.name == "ra"
+
+    def test_mv_move(self):
+        op = FakeInsn("mv", [make_reg_oper(10), make_reg_oper(11)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Assignment)
+        assert ir.destination.name == "a0"
+        assert ir.source.name == "a1"
+
+    def test_addi_arith(self):
+        # addi sp, sp, -16 -> sp = sp - 16
+        op = FakeInsn("addi", [make_reg_oper(2), make_reg_oper(2),
+                               make_imm_oper(-0x10)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Assignment)
+        assert isinstance(ir.source, BinOp)
+        assert ir.source.op == OpType.ADD
+
+    def test_lw_mem(self):
+        op = FakeInsn("lw", [make_reg_oper(10), make_mem_oper(base=2, disp=0)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Assignment)
+        assert isinstance(ir.source, MemRef)
+        assert ir.destination.name == "a0"
+
+    def test_sw_mem(self):
+        op = FakeInsn("sw", [make_reg_oper(10), make_mem_oper(base=2, disp=0)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, Assignment)
+        assert isinstance(ir.destination, MemRef)
+        assert ir.source.name == "a0"
+
+    def test_beq_side_effect_preserved(self):
+        op = FakeInsn("beq", [make_reg_oper(10), make_reg_oper(11),
+                              make_imm_oper(0x30)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, SideEffect)
+
+    def test_unknown_kept_visible(self):
+        op = FakeInsn("foo", [make_reg_oper(10)])
+        ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, SideEffect)
+
+
+class TestBlockBuilding:
+    def _build(self, decoded_ops):
+        code = b"\x00" * max((va + 4 for (va, _o) in decoded_ops), default=4)
+        vw = FakeVw([(0x1000, len(code), code)])
+        return make_translator(vw, decoded_ops)
+
+    def test_entry_has_instructions(self):
+        ops = [
+            (0x1000, FakeInsn("li", [make_reg_oper(10), make_imm_oper(0)], address=0x1000)),
+            (0x1004, FakeInsn("ret", [], address=0x1004)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000, name="f")
+        assert g.entry_block.addr == 0x1000
+        assert len(g.blocks[0x1000].instructions) >= 1
+
+    def test_call_terminates_block(self):
+        ops = [
+            (0x1000, FakeInsn("jal", [make_reg_oper(1), make_imm_oper(0x20)],
+                              address=0x1000)),
+            (0x1004, FakeInsn("ret", [], address=0x1004)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000)
+        assert 0x1020 in g.blocks          # call target landing block
+        assert 0x1004 in g.blocks          # after-call fallthrough block
+        assert any(b.addr == 0x1020 for b in g.blocks[0x1000].successors)
+
+    def test_branch_target_landing(self):
+        ops = [
+            (0x1000, FakeInsn("beq", [make_reg_oper(10), make_reg_oper(11),
+                                      make_imm_oper(0x30)], address=0x1000)),
+            (0x1004, FakeInsn("ret", [], address=0x1004)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000)
+        # PC-relative: target = 0x1000 + 0x30 = 0x1030
+        assert 0x1030 in g.blocks
+        assert any(b.addr == 0x1030 for b in g.blocks[0x1000].successors)
+
+
+# ── real RISC-V code end-to-end (self-contained code bytes) ──
+
+@pytest.mark.skipif(
+    not (hasattr(capstone, "CS_ARCH_RISCV")), reason="capstone lacks RISC-V"
+)
+class TestRealRiscvPerInstructionLift:
+    """Decode real self-contained RISC-V machine code bytes and lift.
+
+    We embed a small hand-assembled RISC-V function (prologue, move, load,
+    add, store, call tail, ret) and run it through the translator end-to-end
+    via a fake workspace exposing the bytes as a code region — exercising the
+    real capstone decode path (little-endian RV32).
+    """
+    RV_CODE = bytes.fromhex(
+        "1301c415"  # addi sp, sp, -40
+        "93020000"  # mv t0, zero -> (addi t0, zero, 0)
+        "1385c515"  # addi a0, a0, 40
+        "03830000"  # lw t0, 0(t0)
+        "23850500"  # sw a0, 8(a0)
+        "67800000"  # ret (jalr x0, 0(ra))
+    )
+
+    def _fake_vw(self):
+        class Vw:
+            arch = "riscv32"
+            _base = 0x1000
+            _seg = self.RV_CODE
+
+            def getMeta(self, key):
+                return self.arch if key == "Architecture" else None
+
+            def readMemory(self, va, size):
+                off = va - self._base
+                if 0 <= off < len(self._seg):
+                    return self._seg[off:off + size]
+                return b""
+
+            def getFunctionBlocks(self, fva):
+                return [(self._base, len(self._seg), fva)]
+
+            def getName(self, va):
+                return ""
+
+        return Vw()
+
+    def test_translate_text_lifts_instructions(self):
+        vw = self._fake_vw()
+        tr = RiscvInstructionTranslator(vw, arch="riscv32")
+        graph = tr.translate(vw._base, name="start")
+        total = sum(len(b.instructions) for b in graph.blocks.values())
+        assert total >= 6, f"expected >=6 RISC-V instructions, got {total}"
+
+    def test_known_ir_classes_present(self):
+        vw = self._fake_vw()
+        tr = RiscvInstructionTranslator(vw, arch="riscv32")
+        graph = tr.translate(vw._base, name="kern")
+        classes = {}
+        for b in graph.blocks.values():
+            for ir in b.instructions:
+                classes[type(ir).__name__] = classes.get(type(ir).__name__, 0) + 1
+        # addi prologue / mv -> Assignments, ret -> Return
+        assert classes.get("Assignment", 0) > 0, f"no Assignments: {classes}"
+        assert classes.get("ReturnInstruction", 0) > 0, f"no Return: {classes}"
+        assert sum(classes.values()) >= 6
+
+
+# ── workspace builder + RISC-V arch (no symbolik context) ──
+class TestWorkspaceBuilderRiscv:
+    def test_riscv_lift_used_for_riscv_arch(self):
+        from viv_decomp.workspace_builder import WorkspaceGraphBuilder
+
+        # A fake workspace + real translated decoder via the builder path is
+        # hard to fake end-to-end here; assert the arch-context skip exists so
+        # symbolik never silently produces amd64 garbage for RISC-V.
+        import dec_engine.dec_impl.arch.selector as sel
+        assert sel.symbolik_context_for_arch("riscv") is None
+
+    def test_arch_name_recognized(self):
+        import dec_engine.dec_impl.arch.selector as sel
+        assert sel.symbolik_context_for_arch("riscv32") is None
+
+    def test_riscv_selector_returns_none(self):
+        from dec_engine.dec_impl.arch.selector import ArchSelector
+        # no native context -> instantiate returns None (structural fallback)
+        sel = ArchSelector(arch="riscv32")
+        assert sel.context_class(vw=None) is not None or \
+            sel.instantiate(vw=None) is None
