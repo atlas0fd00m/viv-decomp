@@ -88,6 +88,37 @@ Run: `python tests/benchmarks/run_real_benchmark.py --limit 15 --bin /bin/true`
 call-arg, ptr-src, cmp-const) → pure-Python logistic regression (binary + one-vs-rest)
 → `NeuralTypeInferer` + plugin pass. `getSymbolikGraph` feeds EffectsBuilder → IR.
 
+## Per-instruction RISC-V lift (PR#54, 2026-12-11)
+Vivisect has NO RISC-V support: no symbolik context (only amd64/i386), ELF
+parser rejects e_machine 243. `viv_decomp/riscv_translator.py` lifts real
+RV32 via capstone (already a dep) — CS_ARCH_RISCV / CS_MODE_RISCV32, always
+little-endian. KEY: call/return by MNEMONIC+operands, not capstone groups
+(capstone 5.x RISC-V group tagging is broken: `ret` lands in the CALL group).
+`ret` / `jalr x0,0(ra)` → ReturnInstruction; `jal ra,off` → direct Call;
+`jalr ra,off(rs)` → indirect Call (callee = base reg Var). Branches: RISC-V
+branch/jal immediates are PC-relative signed offsets (capstone does NOT
+resolve like MIPS) → absolute target = insn.address + imm. mv/li/lui/auipc
+immediates; addi/add/sub/mul/and/or/xor/shift binops; lw/lb/lh loads +
+sw/sb/sh stores via base+disp MemRef; unmapped (beq/bne/blt/compare/CSR/
+syscall) → SideEffect never dropped. `_build_riscv_instructions` wired in
+`workspace_builder` before structural fallback; `_build_symbolik` skips archs
+w/o native context (selector now returns None for riscv). Real RV32 ELF
+cross-compiled (riscv64-unknown-elf-gcc -march=rv32im): `mul_then_add`
+decompiles → `a6=(a5*a6); a6=(a6+7); ret` with frame prologue/epilogue. 556/556
+passing (+26 RISC-V tests). Open PR#54.
+
+## RISC-V register-id fix + RV64 support (PR#54 updated, 2026-12-12)
+- **BUG FOUND**: ABI-name table keyed integer regs to ids 0..31, but capstone
+  5.x numbers xN as N+1 (ra=2, sp=3, a0=11...). Real decodes shifted every
+  reg name (a0 rendered as s1, ra as zero) — unit tests never asserted names.
+- FIX: `_RISCV_GPR_ABI` keys 1..32, `_RISCV_RA_ID` 1->2. Regression guard
+  `test_real_reg_names_are_correct` asserts names on the REAL capstone path.
+- **RV64**: arch riscv64/rv64/riscv64le -> CS_MODE_RISCV64 + SIZE_64 widths for
+  regs/immediates/MemRefs/call+branch targets. Real RV64 `mul_then_add`
+  (-march=rv64im -O1) decompiles `a0=(a0*a1); a0=(a0+7); ret` through the full
+  WorkspaceGraphBuilder pipeline. RISC-V 26->31 tests; full suite **561/561**.
+  PR#54 updated (head 0ece87d, self-review 6312580711 pending).
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
