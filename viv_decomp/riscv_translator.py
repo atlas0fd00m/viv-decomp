@@ -70,23 +70,28 @@ CS_GRP_JUMP = 1
 CS_GRP_CALL = 2
 CS_GRP_RET = 3
 
-# RISC-V GPR ABI names by capstone integer-register id (1..32 -> x0..x31).
-# Capstone maps the 6th operand "type" fields; integer registers are ids
-# 1..32 following the x0..x31 order.
+# RISC-V GPR ABI names by capstone integer-register id.
+#
+# NOTE: capstone numbers the integer registers xN as ``N+1`` (so ra/x1 has
+# id 2, sp/x2 id 3, a0/x10 id 11, ...). An earlier version of this table used
+# ``x0..x31 -> ids 0..31`` which, on the REAL capstone decode path, shifted
+# every register name one position (a0 rendered as s1, ra as zero, etc.).
+# The table below matches the ids yielded by capstone 5.x for both RV32 and
+# RV64 modes (verified exhaustively against insn.reg_name()).
 _RISCV_GPR_ABI = {
-    0: "zero",  1: "ra",   2: "sp",   3: "gp",
-    4: "tp",    5: "t0",   6: "t1",   7: "t2",
-    8: "fp",    9: "s1",   10: "a0",  11: "a1",
-    12: "a2",   13: "a3",  14: "a4",  15: "a5",
-    16: "a6",   17: "a7",  18: "s2",  19: "s3",
-    20: "s4",   21: "s5",  22: "s6",  23: "s7",
-    24: "s8",   25: "s9",  26: "s10", 27: "s11",
-    28: "t3",   29: "t4",  30: "t5",  31: "t6",
+    1: "zero",  2: "ra",   3: "sp",   4: "gp",
+    5: "tp",    6: "t0",   7: "t1",   8: "t2",
+    9: "fp",    10: "s1",  11: "a0",  12: "a1",
+    13: "a2",   14: "a3",  15: "a4",  16: "a5",
+    17: "a6",   18: "a7",  19: "s2",  20: "s3",
+    21: "s4",   22: "s5",  23: "s6",  24: "s7",
+    25: "s8",   26: "s9",  27: "s10", 28: "s11",
+    29: "t3",   30: "t4",  31: "t5",  32: "t6",
 }
 
-# The ra / link-register id.
-_RISCV_RA_ID = 1
-# Width of RV32 GPRs.
+# The ra / link-register capstone id (x1 -> id 2).
+_RISCV_RA_ID = 2
+# Width (bytes) of RV32 GPRs; RV64 uses 8. Set per-arch below.
 _RISCV_WIDTH = 4
 
 
@@ -106,11 +111,34 @@ class RiscvTranslatorError(Exception):
 
 class RiscvInstructionTranslator:
     """Lift real RISC-V instructions from a workspace into a per-instruction
-    BlockGraph using capstone against the workspace's live memory."""
+    BlockGraph using capstone against the workspace's live memory.
+
+    The arch name selects the capstone mode and operand width:
+    - ``riscv32`` / ``riscv`` / ``rv32`` -> CS_MODE_RISCV32 (4-byte GPRs)
+    - ``riscv64`` / ``rv64`` -> CS_MODE_RISCV64 (8-byte GPRs)
+    Both are little-endian.
+    """
 
     def __init__(self, vw, arch: Optional[str] = None):
         self.vw = vw
         self.arch = arch
+        self._is64 = self._arch_is_64bit(arch)
+
+    # ── arch / width ──
+
+    def _arch_is_64bit(self, arch) -> bool:
+        """True when the arch name denotes RV64 (8-byte GPRs)."""
+        if arch is None:
+            return False
+        a = str(arch).lower().replace("_", "").replace("-", "")
+        return a in ("riscv64", "rv64", "riscv64le")
+
+    def _width(self):
+        from dec_engine.dec_impl.ir.expression import Size
+        return Size.SIZE_64 if self._is64 else Size.SIZE_32
+
+    def _mask(self):
+        return 0xFFFFFFFFFFFFFFFF if self._is64 else 0xFFFFFFFF
 
     # ── endianness ──
 
@@ -127,7 +155,8 @@ class RiscvInstructionTranslator:
     def _disasm(self):
         import capstone
 
-        mode = capstone.CS_MODE_RISCV32
+        mode = (capstone.CS_MODE_RISCV64 if self._is64
+                else capstone.CS_MODE_RISCV32)
         try:
             md = capstone.Cs(capstone.CS_ARCH_RISCV, mode)
             md.detail = True
@@ -167,17 +196,19 @@ class RiscvInstructionTranslator:
         from dec_engine.dec_impl.ir.expression import Const, Var, MemRef, Size
 
         otype = getattr(oper, "type", -1)
+        width = self._width()
+        mask = self._mask()
         if otype == RISCV_OP_REG:
             regid = getattr(oper, "reg", None)
             if regid is None:
                 return None
-            return Var(_reg_name(regid), size=Size.SIZE_32)
+            return Var(_reg_name(regid), size=width)
 
         if otype == RISCV_OP_IMM:
             val = getattr(oper, "imm", None)
             if val is None:
                 return None
-            return Const(int(val) & 0xFFFFFFFF, size=Size.SIZE_32)
+            return Const(int(val) & mask, size=width)
 
         if otype == RISCV_OP_MEM:
             mem = getattr(oper, "mem", None)
@@ -188,11 +219,11 @@ class RiscvInstructionTranslator:
             disp = getattr(mem, "disp", 0) or 0
 
             if base_regid is not None:
-                base = Var(_reg_name(base_regid), size=Size.SIZE_32)
+                base = Var(_reg_name(base_regid), size=width)
             else:
-                base = Const(0, size=Size.SIZE_32)
-            off_expr = Const(int(disp) & 0xFFFFFFFF, size=Size.SIZE_32)
-            return MemRef(base, off_expr, 1, Size.SIZE_32)
+                base = Const(0, size=width)
+            off_expr = Const(int(disp) & mask, size=width)
+            return MemRef(base, off_expr, 1, width)
 
         return None
 
@@ -289,11 +320,11 @@ class RiscvInstructionTranslator:
                 for oper in opers:
                     off = self._oper_imm(oper)
                     if off is not None:
-                        target = (va + int(off)) & 0xFFFFFFFF
+                        target = (va + int(off)) & self._mask()
                         break
                 if target is not None:
                     from dec_engine.dec_impl.ir.expression import Const, Size
-                    return Call(callee=Const(target, size=Size.SIZE_32),
+                    return Call(callee=Const(target, size=self._width()),
                                 args=[], address=va, mnemonic=mnem)
                 return self._side_effect(va, mnem, opers)
             # jalr ra, off(rs): indirect call through the base register.
@@ -303,8 +334,8 @@ class RiscvInstructionTranslator:
                 if getattr(oper, "type", None) == RISCV_OP_MEM:
                     base_id = getattr(getattr(oper, "mem", None), "base", None)
                     if base_id is not None and base_id != _RISCV_RA_ID:
-                        from dec_engine.dec_impl.ir.expression import Var, Size
-                        indirect = Var(_reg_name(base_id), size=Size.SIZE_32)
+                        from dec_engine.dec_impl.ir.expression import Var
+                        indirect = Var(_reg_name(base_id), size=self._width())
                         break
             if indirect is None:
                 return self._side_effect(va, mnem, opers)
@@ -439,7 +470,7 @@ class RiscvInstructionTranslator:
                 break
         if off is None:
             return []
-        target = (insn.address + int(off)) & 0xFFFFFFFF
+        target = (insn.address + int(off)) & self._mask()
         return [(target, "uncond")]
 
     # ── block building ──
