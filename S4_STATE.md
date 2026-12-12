@@ -107,6 +107,18 @@ cross-compiled (riscv64-unknown-elf-gcc -march=rv32im): `mul_then_add`
 decompiles → `a6=(a5*a6); a6=(a6+7); ret` with frame prologue/epilogue. 556/556
 passing (+26 RISC-V tests). Open PR#54.
 
+## RISC-V register-id fix + RV64 support (PR#54 updated, 2026-12-12)
+- **BUG FOUND**: ABI-name table keyed integer regs to ids 0..31, but capstone
+  5.x numbers xN as N+1 (ra=2, sp=3, a0=11...). Real decodes shifted every
+  reg name (a0 rendered as s1, ra as zero) — unit tests never asserted names.
+- FIX: `_RISCV_GPR_ABI` keys 1..32, `_RISCV_RA_ID` 1->2. Regression guard
+  `test_real_reg_names_are_correct` asserts names on the REAL capstone path.
+- **RV64**: arch riscv64/rv64/riscv64le -> CS_MODE_RISCV64 + SIZE_64 widths for
+  regs/immediates/MemRefs/call+branch targets. Real RV64 `mul_then_add`
+  (-march=rv64im -O1) decompiles `a0=(a0*a1); a0=(a0+7); ret` through the full
+  WorkspaceGraphBuilder pipeline. RISC-V 26->31 tests; full suite **561/561**.
+  PR#54 updated (head 0ece87d, self-review 6312580711 pending).
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
