@@ -288,6 +288,81 @@ class TestBlockBuilding:
         assert 0x1030 in g.blocks
         assert any(b.addr == 0x1030 for b in g.blocks[0x1000].successors)
 
+    def test_cond_branch_fallthrough_edge(self):
+        """A conditional branch must also wire the not-taken fall-through to
+        the following instruction, so the alternate path stays reachable.
+        """
+        ops = [
+            (0x1000, FakeInsn("beq", [make_reg_oper(10), make_reg_oper(11),
+                                      make_imm_oper(0x30)], size=4,
+                              address=0x1000)),
+            (0x1004, FakeInsn("addi", [make_reg_oper(11), make_reg_oper(11),
+                                       make_imm_oper(1)], size=4,
+                              address=0x1004)),
+            (0x1008, FakeInsn("ret", [], size=4, address=0x1008)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000)
+        entry = g.blocks[0x1000]
+        succ_addrs = sorted(b.addr for b in entry.successors)
+        # taken target 0x1030 AND fall-through 0x1004
+        assert 0x1030 in succ_addrs, f"taken edge missing: {succ_addrs}"
+        assert 0x1004 in succ_addrs, f"fall-through edge missing: {succ_addrs}"
+
+    def test_cond_branch_predecessor_symmetric(self):
+        """The fall-through block must record the branch as a predecessor."""
+        ops = [
+            (0x1000, FakeInsn("bne", [make_reg_oper(10), make_reg_oper(11),
+                                      make_imm_oper(0x30)], size=4,
+                              address=0x1000)),
+            (0x1004, FakeInsn("ret", [], size=4, address=0x1004)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000)
+        ft = g.blocks[0x1004]
+        assert any(b.addr == 0x1000 for b in ft.predecessors), \
+            f"fall-through block missing branch pred: {[b.addr for b in ft.predecessors]}"
+
+    def test_uncond_jump_no_fallthrough(self):
+        """An unconditional `j` has NO fall-through — only the taken edge."""
+        ops = [
+            (0x1000, FakeInsn("j", [make_imm_oper(0x30)], size=4,
+                              address=0x1000)),
+            (0x1004, FakeInsn("ret", [], size=4, address=0x1004)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000)
+        entry = g.blocks[0x1000]
+        succ_addrs = sorted(b.addr for b in entry.successors)
+        assert 0x1030 in succ_addrs
+        assert 0x1004 not in succ_addrs, \
+            f"uncond jump must not fall through: {succ_addrs}"
+
+    def test_call_return_site_edge(self):
+        """A `jal` call must wire the return-site (following) block so the
+        caller continuation remains reachable after the call."""
+        ops = [
+            (0x1000, FakeInsn("jal", [make_reg_oper(2), make_imm_oper(0x20)],
+                              size=4, address=0x1000)),
+            (0x1004, FakeInsn("ret", [], size=4, address=0x1004)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000)
+        entry = g.blocks[0x1000]
+        succ_addrs = sorted(b.addr for b in entry.successors)
+        assert 0x1020 in succ_addrs, f"call target missing: {succ_addrs}"
+        assert 0x1004 in succ_addrs, \
+            f"call return site missing: {succ_addrs}"
+
+    def test_ret_no_successor_edges(self):
+        """A return terminates CFG — entry has no onward successors."""
+        ops = [
+            (0x1000, FakeInsn("ret", [], size=4, address=0x1000)),
+        ]
+        tr = self._build(ops)
+        g = tr.translate(0x1000)
+        assert g.blocks[0x1000].successors == []
+
 
 # ── real RISC-V code end-to-end (self-contained code bytes) ──
 

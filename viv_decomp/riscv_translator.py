@@ -451,16 +451,30 @@ class RiscvInstructionTranslator:
             "bnez", "beqz", "blez", "bgez", "bltz", "bgtz",
         )
 
+    def _is_cond_branch(self, mnem: str) -> bool:
+        """True for RISC-V *conditional* branch mnemonics (those with a
+        fall-through / not-taken next instruction).
+
+        Unconditional jumps (``j``), calls and returns are excluded — a call's
+        onward edge is its return site, an unconditional jump has no fall-through.
+        """
+        first = mnem.split(".")[0]
+        return first in (
+            "beq", "bne", "blt", "bge", "bltu", "bgeu",
+            "bnez", "beqz", "blez", "bgez", "bltz", "bgtz",
+        )
+
     def _op_branches(self, insn):
         """For branch-like insns, return [(target_va, 'cond'|'uncond'), ...].
 
         RISC-V branch immediates are PC-relative signed offsets. capstone
         reports them as an IMM operand; the absolute target is
-        ``insn.address + imm``. Return the resolved absolute target.
+        ``insn.address + imm``. Conditional branches are tagged ``'cond'`` so
+        the caller also wires the fall-through (not-taken) edge; unconditional
+        jumps / calls are tagged ``'uncond'`` (no fall-through — a call's
+        continuation is its return site, handled separately).
         """
         mnem = (getattr(insn, "mnemonic", "") or "").split(" ")[0].lower()
-        # calls are handled as terminating Call IR (edge wired via _lift? no —
-        # we wire branch edges here for control-flow; calls terminate blocks)
         if not self._is_branch_mnem(mnem):
             return []
         off = None
@@ -469,9 +483,10 @@ class RiscvInstructionTranslator:
                 off = getattr(oper, "imm", None)
                 break
         if off is None:
-            return []
+            return []  # indirect jalr — dynamic target, wired as Call only
         target = (insn.address + int(off)) & self._mask()
-        return [(target, "uncond")]
+        tag = "cond" if self._is_cond_branch(mnem) else "uncond"
+        return [(target, tag)]
 
     # ── block building ──
 
@@ -499,16 +514,24 @@ class RiscvInstructionTranslator:
                 f"no RISC-V instructions decoded for {funcva:x}")
 
         # Determine block boundary addresses: entry + after every terminating
-        # instruction (call/return), plus every resolved branch target.
+        # instruction (call/return), plus every resolved branch target, plus the
+        # fall-through (not-taken) destination of every conditional branch —
+        # without it the alternate path has no distinct block to sink the edge.
         starts = {funcva}
         for i in range(len(ir_seq) - 1):
             if self._terminates(ir_seq[i][1]):  # call/return
                 starts.add(ir_seq[i + 1][0])
         branch_targets = set()
+        cond_fallthroughs = set()
         for (_va, _ir, insn) in ir_seq:
-            for (tva, _t) in self._op_branches(insn):
+            mnem = (getattr(insn, "mnemonic", "") or "").split(" ")[0].lower()
+            for (tva, tag) in self._op_branches(insn):
                 branch_targets.add(tva)
-        starts = sorted({s for s in starts | branch_targets if s >= funcva})
+                if tag == "cond":
+                    cond_fallthroughs.add(
+                        _va + (getattr(insn, "size", 4) or 4))
+        starts = sorted({s for s in starts | branch_targets | cond_fallthroughs
+                         if s >= funcva})
 
         blocks: Dict[int, BasicBlock] = {}
         for sva in starts:
@@ -526,20 +549,35 @@ class RiscvInstructionTranslator:
             owner_of[va] = blocks[cur]
 
         from dec_engine.dec_impl.ir.effects import ReturnInstruction as _RI
+
+        def _add_edge(src_bb, tgt_bb):
+            """Wire a control-flow edge src_bb -> tgt_bb (dedup)."""
+            if src_bb is None or tgt_bb is None or src_bb is tgt_bb:
+                return
+            if tgt_bb not in src_bb.successors:
+                src_bb.successors.append(tgt_bb)
+            if src_bb not in tgt_bb.predecessors:
+                tgt_bb.predecessors.append(src_bb)
+
         for (va, ir, insn) in ir_seq:
             src_bb = owner_of.get(va)
             if src_bb is None:
                 continue
-            for (tva, _t) in self._op_branches(insn):
-                if isinstance(ir, _RI):
-                    continue
-                tgt_bb = blocks.get(tva)
-                if tgt_bb is None:
-                    continue
-                if src_bb is not tgt_bb and tgt_bb not in src_bb.successors:
-                    src_bb.successors.append(tgt_bb)
-                if src_bb not in tgt_bb.predecessors:
-                    tgt_bb.predecessors.append(src_bb)
+            # Taken-target edge(s): unconditional jump / call target or the
+            # branch's jump-through edge.
+            for (tva, tag) in self._op_branches(insn):
+                _add_edge(src_bb, blocks.get(tva))
+                # Conditional branch ALSO falls through to the not-taken
+                # next instruction → wire that fall-through edge so the
+                # if/else alternate path is reachable.
+                if tag == "cond":
+                    nxt_va = va + (getattr(insn, "size", 4) or 4)
+                    _add_edge(src_bb, owner_of.get(nxt_va))
+            # A Call's continuation (return site) is the next instruction —
+            # wire it so the caller path after `jal` stays reachable.
+            if self._terminates(ir) and not isinstance(ir, _RI):
+                nxt_va = va + (getattr(insn, "size", 4) or 4)
+                _add_edge(src_bb, owner_of.get(nxt_va))
 
         entry_bb = blocks.get(funcva) or min(blocks.values(),
                                              key=lambda b: b.addr)

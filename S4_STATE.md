@@ -119,6 +119,13 @@ passing (+26 RISC-V tests). Open PR#54.
   WorkspaceGraphBuilder pipeline. RISC-V 26->31 tests; full suite **561/561**.
   PR#54 updated (head 0ece87d, self-review 6312580711 pending).
 
+## RISC-V conditional-branch fall-through CFG fix (PR#54 updated, 2026-12-13)
+- Fixed `_op_branches` tagging every branch 'uncond' → conditional branches
+  (beq/bne/blt/...) now tag 'cond' and the not-taken fall-through edge is
+  wired; fall-through dests added to the block-boundary set; call return-site
+  edges wired. Real RV32 `max2` `bge` now has both taken + fall-through edges.
+  31->36 RV tests; full suite **566/566**. PR#54 updated.
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
