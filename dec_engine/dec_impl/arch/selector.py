@@ -70,13 +70,18 @@ def symbolik_context_for_arch(arch: Optional[str]):
         "mips": "mips",
         "ppc": "ppc",
         "powerpc": "ppc",
+        "riscv": "riscv",
+        "riscv32": "riscv",
+        "riscv64": "riscv",
+        "rv32": "riscv",
+        "rv64": "riscv",
     }
     norm = alias.get(arch, arch)
 
     # Architectures with no bundled Vivisect symbolik context: record as
     # recognized-but-unsupported so the selector reports them instead of
     # treating them as unknown strings (enables graceful fallback).
-    for known in ("arm", "arm64", "mips", "ppc"):
+    for known in ("arm", "arm64", "mips", "ppc", "riscv"):
         _ARCH_CONTEXTS.setdefault(known, None)
 
     if _ARCH_CONTEXTS.get(norm) is None and norm in _LOADERS:
