@@ -60,6 +60,16 @@ class WorkspaceGraphBuilder:
             import dec_engine.dec_impl.ir.builder as _irbuilder
 
             selector = _archsel.ArchSelector(arch=self.arch)
+            detected = self.arch or \
+                _archsel.arch_name_for_workspace(self.vw)
+            if detected and _archsel.symbolik_context_for_arch(detected) is None:
+                # Architectures with no native Vivisect symbolik context (ARM,
+                # AArch64, MIPS, PPC, ...) would otherwise be silently lifted
+                # with a wrong-default arch's registers (amd64). Skip so the
+                # deterministic per-instruction lift wins instead.
+                logger.debug("No native symbolik context for arch=%r; "
+                             "skipping symbolik lift", detected)
+                return None
             ctx = selector.instantiate(self.vw)
             if ctx is None:
                 logger.debug("No symbolik context for arch=%r", self.arch)
@@ -70,6 +80,40 @@ class WorkspaceGraphBuilder:
             return _irbuilder.EffectsBuilder(funcva).build(sgraph, func_name=label)
         except Exception as exc:  # pragma: no cover
             logger.debug("Symbolik lift failed for %x: %s", funcva, exc)
+            return None
+
+    def _build_ppc_instructions(self, funcva: int, name: str = ""):
+        """Lift real per-instruction PowerPC IR from a live workspace.
+
+        Vivisect bundles symbolik contexts only for amd64/i386 and ships no
+        PPC disassembler (ELF parser rejects e_machine 20), so before the
+        structural fallback we try the deterministic capstone-based
+        per-instruction lift so PPC functions get real multi-block IR.
+        Returns a BlockGraph, or None on any failure.
+        """
+        try:
+            from viv_decomp.ppc_translator import PpcInstructionTranslator, \
+                PpcTranslatorError
+        except ImportError:
+            logger.debug("no viv_decomp.ppc_translator module; skipping PPC lift")
+            return None
+        try:
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+
+            arch = self.arch or arch_name_for_workspace(self.vw)
+            if arch is not None and str(arch).lower() not in (
+                    "ppc", "powerpc", "ppc-be", "powerpc-be", "ppc-le",
+                    "powerpcle", "ppc64le", "powerpc64le"):
+                # Not PPC — leave to the ARM/A64/MIPS or structural path.
+                return None
+            translator = PpcInstructionTranslator(self.vw, arch=arch)
+            graph = translator.translate(funcva, name=name)
+            return graph
+        except PpcTranslatorError as exc:
+            logger.debug("PPC instruction lift failed for %x: %s", funcva, exc)
+            return None
+        except Exception as exc:  # pragma: no cover
+            logger.debug("PPC instruction lift failed for %x: %s", funcva, exc)
             return None
 
     def _func_label(self, funcva: int) -> str:
@@ -101,6 +145,14 @@ class WorkspaceGraphBuilder:
             logger.debug("Used symbolik lift for %x (%d blocks)",
                          funcva, len(sym_graph.blocks))
             return sym_graph
+
+        # PowerPC (no native symbolik context / disassembler) — capstone-based
+        # per-instruction lift before the coarse structural fallback.
+        ppc_graph = self._build_ppc_instructions(funcva, name=name)
+        if ppc_graph is not None and ppc_graph.blocks:
+            logger.debug("Used PPC per-instruction lift for %x (%d blocks)",
+                         funcva, len(ppc_graph.blocks))
+            return ppc_graph
 
         try:
             fgraph = vw.getFunctionGraph(funcva)
