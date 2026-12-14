@@ -236,20 +236,64 @@ class TestInstructionLift:
         assert ir.source.name == "r3"
 
     def test_lwz_mem(self):
-        # lwz r4, 0(r9) -> r4 = *(uint32_t*)r9
+        # lwz r4, 0(r9) -> r4 = *(uint32_t*)r9 (single IR, non-update form)
         op = FakeInsn("lwz", [make_reg_oper(91), make_mem_oper(base=96, disp=0)])
         ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, list) and len(ir) == 1
+        ir = ir[0]
         assert isinstance(ir, Assignment)
         assert isinstance(ir.source, MemRef)
         assert ir.destination.name == "r4"
 
     def test_stw_mem(self):
-        # stw r0, 0(r1) -> *(uint32_t*)r1 = r0
+        # stw r0, 0(r1) -> *(uint32_t*)r1 = r0 (single IR, non-update form)
         op = FakeInsn("stw", [make_reg_oper(87), make_mem_oper(base=88, disp=0)])
         ir = self.tr._lift(0x1000, op)
+        assert isinstance(ir, list) and len(ir) == 1
+        ir = ir[0]
         assert isinstance(ir, Assignment)
         assert isinstance(ir.destination, MemRef)
         assert ir.source.name == "r0"
+
+    def test_stwu_update_indexed(self):
+        # stwu r0, 0xFFF0(r1) -> *(uint32_t*)r1 = r0 AND r1 = r1 + 0xFFF0
+        # (SP frame growth must be visible to the stack analyzer)
+        op = FakeInsn("stwu", [make_reg_oper(87), make_mem_oper(base=88, disp=0xFFF0)])
+        result = self.tr._lift(0x1000, op)
+        assert isinstance(result, list) and len(result) == 2
+        access, update = result
+        # memory access
+        assert isinstance(access, Assignment)
+        assert isinstance(access.destination, MemRef)
+        assert access.destination.base.name == "r1"
+        assert access.source.name == "r0"
+        # base-register update r1 = r1 + 0xFFF0
+        assert isinstance(update, Assignment)
+        assert update.destination.name == "r1"
+        assert isinstance(update.source, BinOp)
+        assert update.source.op == OpType.ADD
+        assert update.source.left.name == "r1"
+        assert update.source.right.value == 0xFFF0
+
+    def test_lwzu_update_indexed(self):
+        # lwzu r4, 4(r3) -> r4 = *(uint32_t*)r3 AND r3 = r3 + 4
+        op = FakeInsn("lwzu", [make_reg_oper(91), make_mem_oper(base=90, disp=4)])
+        result = self.tr._lift(0x1000, op)
+        assert isinstance(result, list) and len(result) == 2
+        access, update = result
+        assert isinstance(access, Assignment)
+        assert access.destination.name == "r4"
+        assert isinstance(update, Assignment)
+        assert update.destination.name == "r3"
+        assert isinstance(update.source, BinOp)
+        assert update.source.op == OpType.ADD
+        assert update.source.right.value == 4
+
+    def test_std_non_update_single(self):
+        # std (no trailing 'u') still yields exactly one IR instruction
+        op = FakeInsn("std", [make_reg_oper(87), make_mem_oper(base=88, disp=8)])
+        result = self.tr._lift(0x1000, op)
+        assert isinstance(result, list) and len(result) == 1
 
     def test_mflr_single_operand(self):
         # mflr r0 -> r0 = lr (single-operand shorthand)
