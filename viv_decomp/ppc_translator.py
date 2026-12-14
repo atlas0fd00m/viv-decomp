@@ -387,8 +387,26 @@ class PpcInstructionTranslator:
             dst = self._expr_for_oper(insn, reg_ops[0])
             if dst is None or mem is None:
                 return self._side_effect(va, mnem, opers)
-            return Assignment(destination=dst, source=mem, address=va,
-                              mnemonic=mnem)
+            # Update-indexed form (lwzu/lhzu/lbzu/ldu/...): the memory operand
+            # is `disp(rA)` and the instruction ALSO writes rA = rA + disp.
+            # Emit the access plus the explicit base-register update so SP
+            # frame growth is visible to the stack analyzer.
+            result = [Assignment(destination=dst, source=mem, address=va,
+                                 mnemonic=mnem)]
+            if mnem[-1] == "u" and type(mem.base).__name__ == "Var":
+                base = mem.base
+                disp = mem.offset.value if hasattr(mem.offset, "value") else 0
+                from dec_engine.dec_impl.ir.expression import (BinOp as _B,
+                    Const as _C, OpType as _OT, Size as _SZ, Var as _V)
+                result.append(
+                    Assignment(
+                        destination=_V(base.name, size=_SZ.SIZE_32),
+                        source=_B(_OT.ADD, base,
+                                  _C(int(disp) & 0xFFFFFFFF,
+                                     size=_SZ.SIZE_32),
+                                  size=_SZ.SIZE_32),
+                        address=va, mnemonic=mnem + ".upd"))
+            return result
 
         # Stores: stw/sth/stb/stfs/stfd/std src, mem -> mem = src
         store_mnems = ("stw", "stwu", "sth", "sthu", "stb", "stbu", "stfs",
@@ -407,8 +425,24 @@ class PpcInstructionTranslator:
             src = self._expr_for_oper(insn, reg_ops[0])
             if mem is None or src is None:
                 return self._side_effect(va, mnem, opers)
-            return Assignment(destination=mem, source=src, address=va,
-                              mnemonic=mnem)
+            # Update-indexed form (stwu/sthu/stbu/stdu/...): mem operand is
+            # `disp(rA)` and the instruction ALSO writes rA = rA + disp.
+            result = [Assignment(destination=mem, source=src, address=va,
+                                 mnemonic=mnem)]
+            if mnem[-1] == "u" and type(mem.base).__name__ == "Var":
+                base = mem.base
+                disp = mem.offset.value if hasattr(mem.offset, "value") else 0
+                from dec_engine.dec_impl.ir.expression import (BinOp as _B,
+                    Const as _C, OpType as _OT, Size as _SZ, Var as _V)
+                result.append(
+                    Assignment(
+                        destination=_V(base.name, size=_SZ.SIZE_32),
+                        source=_B(_OT.ADD, base,
+                                  _C(int(disp) & 0xFFFFFFFF,
+                                     size=_SZ.SIZE_32),
+                                  size=_SZ.SIZE_32),
+                        address=va, mnemonic=mnem + ".upd"))
+            return result
 
         # nop -> benign side-effect so instruction count is preserved.
         if mnem in ("nop",):
@@ -466,11 +500,19 @@ class PpcInstructionTranslator:
             raise PpcTranslatorError(
                 f"no code blocks for function {funcva:x}")
 
-        # Decode all instructions from the function's code regions.
+        # Decode all instructions from the function's code regions.  A lift may
+        # produce MULTIPLE IR instructions (e.g. update-indexed load/store
+        # stwu/lwzu emit both the memory access AND the base-register update),
+        # so flatten the per-instruction result list into the sequence.
         ir_seq = []
         for (start, size, _fva) in sorted(fblocks):
             for va, insn in self._decode(start, size):
-                ir_seq.append((va, self._lift(va, insn), insn))
+                lifted = self._lift(va, insn)
+                if isinstance(lifted, (list, tuple)):
+                    for one_ir in lifted:
+                        ir_seq.append((va, one_ir, insn))
+                else:
+                    ir_seq.append((va, lifted, insn))
 
         if not ir_seq:
             raise PpcTranslatorError(
