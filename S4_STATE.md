@@ -102,6 +102,16 @@ garbage. Real big-endian PPC32 static busybox (1.17MB) decompiles end-to-end
 via WorkspaceGraphBuilder (2 blocks/26 instr, quality pass). 561/561 passing
 (+31 PPC tests). Open PR#53 (self-review 6282087130).
 
+## PPC update-indexed load/store register-update fix (PR#53 updated, 2026-12-14)
+- **BUG**: `_lift` emitted ONLY the memory access for PPC update-indexed
+  memory ops (`stwu`/`lwzu`/`lhzu`/`sthu`/...), dropping the `rA = rA + disp`
+  write-back. SP frame growth from `stwu r1,-N(r1)` was invisible to the
+  stack analyzer (docstring claimed the write; code never emitted it).
+- FIX: `_lift` now returns a 2-element IR list for `-u` forms: memory access
+  + explicit base-register update Assignment. Non-update forms still 1-element;
+  `translate()` flattens both. Real `stwu r1,-16(r1)` → store + `r1 = r1 + (-16)`.
+  PPC 27->32 tests; full suite **562/562**. Self-review id 6329565172.
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
