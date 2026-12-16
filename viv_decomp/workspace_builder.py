@@ -72,6 +72,41 @@ class WorkspaceGraphBuilder:
             logger.debug("Symbolik lift failed for %x: %s", funcva, exc)
             return None
 
+    def _build_thumb_instructions(self, funcva: int, name: str = ""):
+        """Lift real per-instruction ARM Thumb IR from a live workspace.
+
+        Vivisect ships no Thumb decoder (its ArmDisasm handles 32-bit A32
+        only), so before the coarse structural fallback we try the
+        deterministic capstone-based Thumb lift (2/4-byte Thumb-2) so Thumb
+        functions get real multi-block IR. Returns a BlockGraph, or None on
+        any failure.
+
+        Only invoked for arch names that explicitly name Thumb — plain "arm"
+        is ambiguous (A32 vs Thumb) and is left to the A32 ARM lift / caller so
+        a true A32 binary is never misdecoded.
+        """
+        try:
+            from viv_decomp.thumb_translator import ThumbInstructionTranslator, \
+                ThumbTranslatorError, _is_thumb_arch
+        except ImportError:
+            logger.debug("no viv_decomp.thumb_translator module; skipping Thumb lift")
+            return None
+        try:
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+
+            arch = self.arch or arch_name_for_workspace(self.vw)
+            if arch is not None and not _is_thumb_arch(arch):
+                return None
+            translator = ThumbInstructionTranslator(self.vw, arch=arch)
+            graph = translator.translate(funcva, name=name)
+            return graph
+        except ThumbTranslatorError as exc:
+            logger.debug("Thumb instruction lift failed for %x: %s", funcva, exc)
+            return None
+        except Exception as exc:  # pragma: no cover
+            logger.debug("Thumb instruction lift failed for %x: %s", funcva, exc)
+            return None
+
     def _func_label(self, funcva: int) -> str:
         try:
             nm = self.vw.getName(funcva)
@@ -101,6 +136,14 @@ class WorkspaceGraphBuilder:
             logger.debug("Used symbolik lift for %x (%d blocks)",
                          funcva, len(sym_graph.blocks))
             return sym_graph
+
+        # ARM Thumb (no Thumb decoder in Vivisect's ArmDisasm) — capstone
+        # per-instruction lift for explicit Thumb arch names.
+        thumb_graph = self._build_thumb_instructions(funcva, name=name)
+        if thumb_graph is not None and thumb_graph.blocks:
+            logger.debug("Used Thumb per-instruction lift for %x (%d blocks)",
+                         funcva, len(thumb_graph.blocks))
+            return thumb_graph
 
         try:
             fgraph = vw.getFunctionGraph(funcva)
