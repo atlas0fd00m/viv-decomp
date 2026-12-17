@@ -104,6 +104,55 @@ class WorkspaceGraphBuilder:
             logger.debug("ARM instruction lift failed for %x: %s", funcva, exc)
             return None
 
+    def _build_thumb_instructions(self, funcva: int, name: str = ""):
+        """Lift real per-instruction ARM Thumb IR from a live workspace.
+
+        Vivisect ships no SymbolikAnalysisContext for Thumb (only amd64/i386),
+        so before the coarse structural fallback we lift instructions with the
+        native ENVI decoder ``envi.archs.thumb16.Thumb16Disasm`` (handles both
+        16-bit Thumb and 32-bit Thumb-2), giving Thumb functions real
+        multi-block per-instruction IR. Returns a BlockGraph, or None on any
+        failure.
+
+        Tried for Thumb arch names AND for arch='arm' where the A32 ARM lift
+        produces no meaningful graph (a real -mthumb ELF reports arch='arm' but
+        its 16/32-bit Thumb instructions cannot be decoded by the 32-bit A32
+        ArmDisasm, which yields a single empty block).  A true A32 binary is
+        handled by ``_build_arm_instructions`` first.
+        """
+        try:
+            from viv_decomp.thumb_translator import ThumbInstructionTranslator, \
+                ThumbTranslatorError, _looks_like_thumb
+        except ImportError:
+            logger.debug("no viv_decomp.thumb_translator module; skipping Thumb lift")
+            return None
+        try:
+            from dec_engine.dec_impl.arch.selector import arch_name_for_workspace
+
+            arch = self.arch or arch_name_for_workspace(self.vw)
+            if arch is not None and str(arch).lower() not in (
+                    "arm", "armel", "armbe", "armbe8", "arm-little",
+                    "thumb", "thumb2", "arm-thumb", "armthumb",
+                    "thumbv7", "thumbv8"):
+                # Not an ARM/Thumb target — leave to the structural path.
+                return None
+            # For the ambiguous arch='arm', only run the Thumb lift if the
+            # entry actually looks like Thumb (a real -mthumb ELF; the A32
+            # ArmDisasm cannot decode Thumb and would produce garbage).
+            if arch is not None and "thumb" not in str(arch).lower():
+                if not _looks_like_thumb(self.vw, funcva):
+                    logger.debug("entry %x not Thumb; skip Thumb lift", funcva)
+                    return None
+            translator = ThumbInstructionTranslator(self.vw, arch=arch)
+            graph = translator.translate(funcva, name=name)
+            return graph
+        except ThumbTranslatorError as exc:
+            logger.debug("Thumb instruction lift failed for %x: %s", funcva, exc)
+            return None
+        except Exception as exc:  # pragma: no cover
+            logger.debug("Thumb instruction lift failed for %x: %s", funcva, exc)
+            return None
+
     def _func_label(self, funcva: int) -> str:
         try:
             nm = self.vw.getName(funcva)
@@ -117,7 +166,8 @@ class WorkspaceGraphBuilder:
         """Build a BlockGraph from vw.getFunctionGraph(funcva).
 
         Prefers Vivisect's symbolik lift (real per-instruction IR); falls back
-        to the structural code-block graph when no symbolik context exists.
+        to the deterministic per-instruction ARM/Thumb lifts; finally to the
+        structural code-block graph.
         """
         from dec_engine.dec_impl.ir.block import BasicBlock, BlockGraph
 
@@ -135,12 +185,37 @@ class WorkspaceGraphBuilder:
             return sym_graph
 
         # No symbolik context (e.g. ARM) — try the deterministic per-instruction
-        # ARM lift before falling back to the coarse structural graph.
+        # lifts before falling back to the coarse structural graph.
+        #
+        # Thumb lift: for arch='arm' (ambiguous — a real -mthumb ELF reports
+        # arm) the Thumb-lift heuristic wins when the entry looks like Thumb,
+        # because the 32-bit A32 ArmDisasm cannot decode Thumb.  For explicit
+        # Thumb arch names it always runs.  Otherwise the A32 ARM lift is used.
+        from viv_decomp.thumb_translator import _looks_like_thumb
+        try:
+            arch = self.arch or None
+            prefer_thumb_entry = _looks_like_thumb(vw, funcva)
+        except Exception:
+            prefer_thumb_entry = False
+
+        if prefer_thumb_entry:
+            thumb_graph = self._build_thumb_instructions(funcva, name=name)
+            if thumb_graph is not None and thumb_graph.blocks:
+                logger.debug("Used Thumb per-instruction lift for %x (%d blocks)",
+                             funcva, len(thumb_graph.blocks))
+                return thumb_graph
+
         arm_graph = self._build_arm_instructions(funcva, name=name)
         if arm_graph is not None and arm_graph.blocks:
             logger.debug("Used ARM per-instruction lift for %x (%d blocks)",
                          funcva, len(arm_graph.blocks))
             return arm_graph
+
+        thumb_graph = self._build_thumb_instructions(funcva, name=name)
+        if thumb_graph is not None and thumb_graph.blocks:
+            logger.debug("Used Thumb per-instruction lift for %x (%d blocks)",
+                         funcva, len(thumb_graph.blocks))
+            return thumb_graph
 
         try:
             fgraph = vw.getFunctionGraph(funcva)
