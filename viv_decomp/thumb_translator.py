@@ -68,7 +68,6 @@ _ARITH2 = {"mov", "movs", "movw", "mvn", "mvns", "muls", "sxtb", "sxth",
            "revsh", "neg", "negs"}
 _CALL = {"bl", "blx"}
 _COND = {"cmp", "cmn", "tst", "teq", "tst.w", "cmn.w"}
-_RETURN = {"bx", "blx", "pop", "pop.w"}
 # Branch mnemonics whose operand[0] is a control-flow target.  ENVI's Thumb
 # decoder reports *all* conditional branches with the generic mnemonic "b"
 # (the condition is encoded separately); the actual taken/fallthrough edges
@@ -279,19 +278,47 @@ class ThumbInstructionTranslator:
         """
         from dec_engine.dec_impl.ir.expression import Const, Size
         for (tva, bflags) in self._op_branches(op):
-            if bflags & BR_PROC:
+            # An indirect call (blx <reg>) reports a BR_PROC branch with a
+            # None target (the callee is the register operand, resolved at
+            # runtime).  Skip those; the direct-call target is the PROC branch
+            # whose address is concrete.
+            if (bflags & BR_PROC) and tva is not None:
                 return Const(int(tva) & 0xFFFFFFFF, size=Size.SIZE_32)
         return Const(0, size=Size.SIZE_32)
 
     def _is_ret(self, op) -> bool:
-        """Thumb return: bx lr / blx lr / pop {..., pc} (isReturn + mnem)."""
+        """Thumb return: bx lr / blx lr / pop {..., pc} (isReturn + mnem).
+
+        ENVI's ``op.isReturn()`` is the ground truth for the return idiom: it is
+        True only for ``bx lr`` / ``pop {..., pc}`` — NOT for ``pop {r0,r1}``
+        (a mid-function stack restore) or ``bx rN`` / ``blx rN`` (indirect
+        branch / veneer / CALL, which the Thumb16 decoder reports under the
+        generic ``bx`` mnemonic).  Blind matching the ``pop``/``bx``/``blx``
+        mnemonics wrongly terminated a function on any register-list pop and
+        turned a blx call into an early return, so we must NOT fall back to the
+        bare mnemonic.  The only safe fallback (when ``isReturn`` is
+        unavailable) is a register-list ``pop`` whose mask includes bit 15 (the
+        PC), i.e. the true ``pop {..., pc}`` return idiom.
+        """
         try:
             if op.isReturn():
                 return True
         except Exception:
             pass
         mnem = (getattr(op, "mnem", "") or "").lower()
-        return mnem in _RETURN
+        if mnem in ("pop", "pop.w"):
+            # Only a pop that pops the PC (bit 15 of the register-list mask)
+            # is a return; any other pop is a value restore.
+            try:
+                for oper in op.getOperands():
+                    cname = getattr(oper, "cname", None) or oper.__class__.__name__
+                    val = getattr(oper, "val", None)
+                    if cname == "ArmRegListOper" and val is not None:
+                        return bool(int(val) & (1 << 15))
+            except Exception:
+                return False
+            return False
+        return False
 
     def _lift(self, va: int, op) -> object:
         """Emit the IR instruction for one decoded Thumb16Opcode."""

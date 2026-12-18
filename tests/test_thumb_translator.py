@@ -161,6 +161,42 @@ class TestLiftRealBytes:
                 return
         assert False, "no bx lr in test data"
 
+    def test_pop_without_pc_is_not_return(self):
+        # pop {r0, r1} (0xBC03, register-list mask 0x3 — NO bit 15 / PC) is a
+        # mid-function stack restore, NOT a return.  ENVI's op.isReturn() is
+        # False; the translator must not blind-match the `pop` mnemonic.
+        data = b"\x03\xbc"  # pop {r0,r1}
+        vw = FakeVw([(0x1000, 2, data)])
+        tr = make_translator(vw)
+        (va, op), = list(tr._decode(0x1000, 2))
+        assert op.mnem == "pop"
+        assert op.isReturn() is False
+        assert tr._is_ret(op) is False
+        assert not isinstance(tr._lift(va, op), ReturnInstruction)
+
+    def test_pop_with_pc_is_return(self):
+        # pop {r7, r15(PC)} (0xBDF0, register-list mask bit 15 set) IS the
+        # Thumb return idiom — must terminate the function.
+        data = b"\xf0\xbd"
+        vw = FakeVw([(0x1000, 2, data)])
+        tr = make_translator(vw)
+        (va, op), = list(tr._decode(0x1000, 2))
+        assert op.mnem == "pop"
+        assert op.isReturn() is True
+        assert tr._is_ret(op) is True
+        assert isinstance(tr._lift(va, op), ReturnInstruction)
+
+    def test_blx_reg_call_not_return(self):
+        # blx r4 (0x47BC — the Thumb16 decoder reports this under the generic
+        # `bx` mnemonic) is an indirect CALL, not a return.  ENVI's isReturn()
+        # is False; blind mnem matching must not turn it into an early return.
+        data = b"\xbc\x47"  # blx r4
+        vw = FakeVw([(0x1000, 2, data)])
+        tr = make_translator(vw)
+        (va, op), = list(tr._decode(0x1000, 2))
+        assert tr._is_ret(op) is False
+        assert not isinstance(tr._lift(va, op), ReturnInstruction)
+
     def test_reg_names_from_real_decode(self):
         # The ENVI Thumb16Disasm yields ARM operand classes; register names
         # must survive the ARM register-context mapping.
