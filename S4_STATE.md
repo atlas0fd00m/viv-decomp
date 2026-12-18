@@ -5,7 +5,7 @@ live-workspace symbolik lift + real-binary validation.
 
 ## Active branch & git state
 - **Current branch:** `s8-thumb-envi` (ARM Thumb per-instruction lift via ENVI, PR#56)
-- Test suite: **569 passing, 4 skipped**
+- Test suite: **572 passing, 4 skipped** (Thumb return-termination fix added 3)
 - Open PRs: #43/#47/#51/#52/#53/#54 (arch/refactor, still open); **#56 (this, Thumb ENVI)**
 
 ## Branch map / PRs
