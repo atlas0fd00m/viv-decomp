@@ -97,10 +97,20 @@ between symbolik lift and structural fallback). Real ARM bin: 15 funcs →
 25 blocks/140 instr, 12 funcs per-instr IR. Follow-ups: Thumb, AArch64,
 mov pc,lr as return, push/pop stack memrefs.
 
+## Vivisect extension export actions (2026-12-19)
+`viv_extension.py` now adds **Decompile -> Export {JSON|SVG|DOT|C}...** menu
+actions besides Decompile-at-cursor. `_export_fva(payload)` resolves the
+function under the cursor, produces a named payload (c via decompile text,
+json/svg/dot via `decomp.export_graph`), saves via native save dialog —
+headless fallback vprint's the payload size. +3 tests, registration asserts
+4 export items. Suite **575 passed, 4 skipped**. Real-bin validated on
+/usr/bin/true: all 4 formats export end-to-end via from_workspace + helper.
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
-- **Plugin GUI interactivity** — easy interactivity with the Vivisect plugin GUI.
+- **Plugin GUI interactivity** — easy interactivity with the Vivisect plugin GUI
+  (export actions now wired; further: name/comments rendering, graph click-to-navigate).
 - **Naming & Comments** — appropriate function names + comments in decompiled output.
 - **Thumb/AArch64 per-instruction lift** — follow-on to PR#49.
 - **LLVM backend** — IR-only, roadmap.
