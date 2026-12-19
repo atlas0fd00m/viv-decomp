@@ -23,18 +23,19 @@ logger = logging.getLogger("viv-decomp.ext")
 
 # Prefer PyQt6 (newer Vivisect), fall back to PyQt5 (older builds).
 try:
-    from PyQt6.QtWidgets import QTextEdit, QWidget, QVBoxLayout, QSplitter
+    from PyQt6.QtWidgets import QTextEdit, QWidget, QVBoxLayout, QSplitter, QFileDialog
     from PyQt6.QtCore import Qt as _Qt
     _QT = "PyQt6"
 except ImportError:  # pragma: no cover
     try:
-        from PyQt5.QtWidgets import QTextEdit, QWidget, QVBoxLayout, QSplitter
+        from PyQt5.QtWidgets import QTextEdit, QWidget, QVBoxLayout, QSplitter, QFileDialog
         from PyQt5.QtCore import Qt as _Qt
         _QT = "PyQt5"
     except ImportError:  # pragma: no cover
         logger.warning("No Qt binding available; decompiler extension headless")
         _QT = None
         QTextEdit = QWidget = QVBoxLayout = QSplitter = None
+        QFileDialog = None
         _Qt = None
 
 
@@ -42,6 +43,25 @@ def _decompile_text(decomp, funcva):
     """Decompile funcva from a decompiler bound to the live vw."""
     out = decomp.decompile_address(funcva)
     return out.text if out and out.text else "// error"
+
+
+_EXPORT_FMTS = {"json": "json", "svg": "svg", "dot": "dot", "c": "c"}
+
+
+def _export_fva(vw, decomp, fva, fmt):
+    """Export funcva in fmt. Returns (label, payload) or None on error.
+
+    ``c`` uses decompile_address text; json/svg/dot go through export_graph.
+    """
+    name = vw.getName(fva)
+    label = f"{name}_0x{fva:x}.{fmt}" if name else f"func_{fva:x}.{fmt}"
+    if fmt == "c":
+        return label, _decompile_text(decomp, fva)
+    try:
+        return label, decomp.export_graph(fva, fmt)
+    except Exception as exc:  # pragma: no cover
+        vw.vprint(f"viv-decomp export error: {type(exc).__name__}: {exc}")
+        return None
 
 
 def _func_at(vw, va):
@@ -130,9 +150,38 @@ def vivExtension(vw, vwgui):
         except Exception as exc:  # pragma: no cover
             vw.vprint(f"viv-decomp error: {type(exc).__name__}: {exc}")
 
-    # Menu entry
+    def resolve_va():
+        return _func_at(vw, getattr(vwgui, "getVa", lambda: 0)() or 0) or 0
+
+    def export_as(fmt):
+        def action(_=None):
+            fva = resolve_va()
+            if not fva:
+                vw.vprint("viv-decomp: no function under cursor; select within a function")
+                return
+            saved = _export_fva(vw, vw._vvd_decomp, fva, fmt)
+            if saved is None:
+                return
+            label, payload = saved
+            if _QT is None or QFileDialog is None:
+                vw.vprint(f"viv-decomp: headless — {label} ({len(payload)} bytes)")
+                return
+            path, _filt = QFileDialog.getSaveFileName(
+                None, f"Save {fmt} export", label,
+                f"{fmt.upper()} files (*.{fmt});;All files (*)",
+            )
+            if not path:
+                return
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            vw.vprint(f"viv-decomp: exported {fmt} -> {path}")
+        return action
+
+    # Menu entries
     if hasattr(vwgui, "vqAddMenuField"):
         vwgui.vqAddMenuField("&Decompile.&Decompile Function", do_decompile)
+        for fmt in ("json", "svg", "dot", "c"):
+            vwgui.vqAddMenuField(f"&Decompile.&Export {fmt.upper()}...", export_as(fmt))
 
     # Dock widget
     dock = _make_dock(vw, vwgui)
