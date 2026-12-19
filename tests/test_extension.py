@@ -66,6 +66,47 @@ class TestDecompileText:
         assert ext._decompile_text(FakeDecomp(), 0x1000) == "// error"
 
 
+class TestExportFva:
+    def test_c_export_uses_decompile(self):
+        class FakeVw:
+            def getName(self, va):
+                return "main"
+            def vprint(self, s):
+                pass
+        class FakeDecomp:
+            def decompile_address(self, fva):
+                return type("O", (), {"text": "int main(){}"})()
+        label, payload = ext._export_fva(FakeVw(), FakeDecomp(), 0x1000, "c")
+        assert label == "main_0x1000.c"
+        assert payload == "int main(){}"
+
+    def test_graph_export_uses_export_graph(self):
+        class FakeVw:
+            def getName(self, va):
+                return None
+            def vprint(self, s):
+                pass
+        class FakeDecomp:
+            def export_graph(self, fva, fmt):
+                return f"[{fmt}]"
+        label, payload = ext._export_fva(FakeVw(), FakeDecomp(), 0x1000, "json")
+        assert label == "func_1000.json"
+        assert payload == "[json]"
+
+    def test_export_error_returns_none(self):
+        class FakeVw:
+            def getName(self, va):
+                return "x"
+            def vprint(self, s):
+                self.s = s
+        class FakeDecomp:
+            def export_graph(self, fva, fmt):
+                raise ValueError("boom")
+        vw = FakeVw()
+        assert ext._export_fva(vw, FakeDecomp(), 0x1000, "svg") is None
+        assert "export error" in vw.s
+
+
 class TestVivExtension:
     @pytest.fixture
     def qapp(self):
@@ -108,6 +149,9 @@ class TestVivExtension:
         ext.vivExtension(vw, gui)
         assert any("Decompile" in p for p, _cb in gui.menu_fields)
         assert len(gui.docks) >= 1
+        # export actions registered (json/svg/dot/c)
+        exported = [p for p, _cb in gui.menu_fields if "Export" in p]
+        assert len(exported) == 4
 
     def test_vprint_on_load(self, qapp):
         vw = FakeVw({0x1000: "main"})
