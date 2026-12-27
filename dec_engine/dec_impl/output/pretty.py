@@ -48,6 +48,10 @@ class PrettyPrinter:
         self._vw = workspace
         # Cache of names discovered via Vivisect's analysis
         self._name_cache: dict[int, str] = {}
+        # Source-address annotations: emit a trailing ` // 0x...` on each
+        # decompiled statement mapping it back to the original instruction
+        # address (RE feature; on by default, off via addr_comments=False).
+        self.addr_comments = True
         # Structured control flow data
         self._dominators: dict[int, Optional[int]] = {}  # idom map
         self._natural_loops: list[dict] = []  # [{header, body_addrs, back_edges}]
@@ -305,7 +309,7 @@ class PrettyPrinter:
             if isinstance(instr, NoOp):
                 self._output.append("    nop;")
             elif instr.__class__.__name__ == 'Call':
-                self._output.append(f"    {self._format_call_instr(instr)};")
+                self._output.append(f"    {self._format_call_instr(instr)};{self._addr_comment(instr)}")
             elif instr.__class__.__name__ == 'Assignment':
                 line = self._format_assignment_instr(instr)
                 dst_name = ''
@@ -326,7 +330,7 @@ class PrettyPrinter:
                 dst_str_check = dst_str_check.lstrip('$')
                 if dst_str_check.startswith('_t_') and dst_str_check not in getattr(self, '_used_temps', set()):
                     continue
-                self._output.append(f"    {line};")
+                self._output.append(f"    {line};{self._addr_comment(instr)}")
             else:
                 self._output.append(f"    {instr}")
         
@@ -708,7 +712,7 @@ class PrettyPrinter:
             if isinstance(instr, NoOp):
                 self._output.append("    nop;")
             elif instr.__class__.__name__ == 'Call':
-                self._output.append(f"    {self._format_call_instr(instr)};")
+                self._output.append(f"    {self._format_call_instr(instr)};{self._addr_comment(instr)}")
             elif instr.__class__.__name__ == 'Assignment':
                 line = self._format_assignment_instr(instr)
                 dst_name = ''
@@ -733,7 +737,7 @@ class PrettyPrinter:
                 dst_str_check = dst_str_check.lstrip('$')  # Remove $ prefix before checking
                 if dst_str_check.startswith('_t_') and dst_str_check not in getattr(self, '_used_temps', set()):
                     continue
-                self._output.append(f"    {line};")
+                self._output.append(f"    {line};{self._addr_comment(instr)}")
             else:
                 self._output.append(f"    {instr}")
         # Handle control flow from branch instructions
@@ -937,6 +941,20 @@ class PrettyPrinter:
         )
         return f"{callee_str}({args_str})"
     
+    def _addr_comment(self, instr) -> str:
+        """Return a trailing ` // 0x...` source-address comment for an instruction.
+
+        Only emitted when addr_comments is enabled and the instruction carries a
+        non-zero source address; otherwise an empty string. Safe against
+        pseudo-instructions (phi/control-flow) that lack an address.
+        """
+        if not self.addr_comments:
+            return ""
+        addr = getattr(instr, "address", 0)
+        if not addr:
+            return ""
+        return f"  // 0x{addr:x}"
+
     def _resolve_call_target(self, addr: int) -> Optional[str]:
         """Resolve an address to a named function using Vivisect's analysis."""
         if addr in self._name_cache:
