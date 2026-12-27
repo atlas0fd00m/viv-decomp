@@ -90,6 +90,17 @@ Run: `python tests/benchmarks/run_real_benchmark.py --limit 15 --bin /bin/true`
 call-arg, ptr-src, cmp-const) → pure-Python logistic regression (binary + one-vs-rest)
 → `NeuralTypeInferer` + plugin pass. `getSymbolikGraph` feeds EffectsBuilder → IR.
 
+## Source-address comments on output (PR#58)
+- `dec_engine/dec_impl/output/pretty.py`: `_addr_comment(instr)` appends a
+  trailing ` // 0x...` to each emitted Call/Assignment, mapping the decompiled
+  line back to the original instruction address (IR instr `address` field).
+  Default on (`PrettyPrinter.addr_comments = True`); disable to opt out.
+  Pseudo/address-less instrs emit no comment; structured control-flow lines
+  unchanged.
+- +6 tests (test_addr_comments.py); full suite **565 passed, 4 skipped**.
+  Real /usr/bin/true: statements carry `// 0x...` addresses end-to-end.
+- Open PR#58 (self-review COMMENTED id 6520873201).
+
 ## Per-instruction ARM lift (PR#49)
 `viv_decomp/arm_translator.py` decodes real ARM via `envi.archs.arm.ArmDisasm`,
 lifted to IR in `WorkspaceGraphBuilder._build_arm_instructions()` (ARM path
