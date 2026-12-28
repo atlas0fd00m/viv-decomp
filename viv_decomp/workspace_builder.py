@@ -108,7 +108,8 @@ class WorkspaceGraphBuilder:
         try:
             nm = self.vw.getName(funcva)
             if nm:
-                return nm
+                from dec_engine.dec_impl.output.pretty import clean_func_name
+                return clean_func_name(nm)
         except Exception:
             pass
         return f"func_{funcva:x}"

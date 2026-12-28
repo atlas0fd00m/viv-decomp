@@ -272,6 +272,22 @@ class VivisectDecompiler:
             builder.set_workspace(vw)
         return decomp
 
+    def _resolve_header_name(self, funcva: int, ws) -> str:
+        """Resolve a readable function name for the decompiled header.
+
+        Prefers a cleaned upvalue from the live workspace (module/plt_ prefix
+        stripped), else falls back to ``func_<va>``.
+        """
+        from dec_engine.dec_impl.output.pretty import clean_func_name
+        if ws is not None:
+            try:
+                nm = ws.getName(funcva)
+                if nm:
+                    return clean_func_name(nm)
+            except Exception:
+                pass
+        return f"func_{funcva:x}"
+
     def decompile_address(self, funcva: int, name: str = "") -> DecompOutput:
         """Run the full decompiler pipeline on a single function.
 
@@ -311,11 +327,16 @@ class VivisectDecompiler:
                 logger.debug("Plugin passes complete")
 
             # 4. Format output — pass workspace for call target resolution via vw.getName()
+            # Resolve a readable function name from the workspace when the
+            # caller did not supply one (GUI/extraction path). Fall back to
+            # func_<va> if the workspace has no symbol for this address.
+            ws = self.graph_builder.vw if hasattr(self.graph_builder, 'vw') else None
+            display_name = name or self._resolve_header_name(funcva, ws)
             pp = PrettyPrinter(
-                func_name=name or f"func_{funcva:x}",
+                func_name=display_name,
                 graph=self.graph,
                 ssa=self.ssa_state or SsaState(),
-                workspace=self.graph_builder.vw if hasattr(self.graph_builder, 'vw') else None,
+                workspace=ws,
             )
             c_code = pp.generate()
             # Plugin formatter override
@@ -329,7 +350,7 @@ class VivisectDecompiler:
             quality = analyze_output(c_code)
             gate = QualityGate()
             json_data = {
-                "func_name": name or f"func_{funcva:x}",
+                "func_name": display_name,
                 "func_address": f"0x{funcva:x}",
                 "num_blocks": len(self.graph.blocks) if self.graph else 0,
                 "ssa_rounds": self.ssa_state._rounds if self.ssa_state and hasattr(self.ssa_state, "_rounds") else 0,

@@ -13,6 +13,26 @@ from dec_engine.dec_impl.ir.expression import Var  # noqa: F401
 from dec_engine.dec_impl.ssa.construct import SsaState
 
 
+def clean_func_name(raw: str) -> str:
+    """Normalize a Vivisect function name into a readable identifier.
+
+    Vivisect prefixes function symbols with the module name and tags PLT
+    stubs, e.g. ``sh.plt_getuid`` → ``getuid``. This strips:
+      * anything before the last ``.`` (module prefix: ``sh.``), and
+      * a leading ``plt_`` tag (PLT stub suffix).
+    Falls back to ``func_0x...``-style fallbacks unchanged.
+    """
+    if not raw:
+        return raw
+    base = raw.rsplit(".", 1)[-1]  # last dot-component (module prefix stripped)
+    if base.startswith("plt_"):
+        return base[4:]
+    # Guard the synthetic fallback forms we ourselves generate
+    if base.startswith("func_"):
+        return base
+    return base
+
+
 class PrettyPrinter:
     """Generates C-like pseudocode from structured decompiler output.
 
@@ -48,6 +68,10 @@ class PrettyPrinter:
         self._vw = workspace
         # Cache of names discovered via Vivisect's analysis
         self._name_cache: dict[int, str] = {}
+        # Source-address annotations: emit a trailing ` // 0x...` on each
+        # decompiled statement mapping it back to the original instruction
+        # address (RE feature; on by default, off via addr_comments=False).
+        self.addr_comments = True
         # Structured control flow data
         self._dominators: dict[int, Optional[int]] = {}  # idom map
         self._natural_loops: list[dict] = []  # [{header, body_addrs, back_edges}]
@@ -305,7 +329,7 @@ class PrettyPrinter:
             if isinstance(instr, NoOp):
                 self._output.append("    nop;")
             elif instr.__class__.__name__ == 'Call':
-                self._output.append(f"    {self._format_call_instr(instr)};")
+                self._output.append(f"    {self._format_call_instr(instr)};{self._addr_comment(instr)}")
             elif instr.__class__.__name__ == 'Assignment':
                 line = self._format_assignment_instr(instr)
                 dst_name = ''
@@ -326,7 +350,7 @@ class PrettyPrinter:
                 dst_str_check = dst_str_check.lstrip('$')
                 if dst_str_check.startswith('_t_') and dst_str_check not in getattr(self, '_used_temps', set()):
                     continue
-                self._output.append(f"    {line};")
+                self._output.append(f"    {line};{self._addr_comment(instr)}")
             else:
                 self._output.append(f"    {instr}")
         
@@ -708,7 +732,7 @@ class PrettyPrinter:
             if isinstance(instr, NoOp):
                 self._output.append("    nop;")
             elif instr.__class__.__name__ == 'Call':
-                self._output.append(f"    {self._format_call_instr(instr)};")
+                self._output.append(f"    {self._format_call_instr(instr)};{self._addr_comment(instr)}")
             elif instr.__class__.__name__ == 'Assignment':
                 line = self._format_assignment_instr(instr)
                 dst_name = ''
@@ -733,7 +757,7 @@ class PrettyPrinter:
                 dst_str_check = dst_str_check.lstrip('$')  # Remove $ prefix before checking
                 if dst_str_check.startswith('_t_') and dst_str_check not in getattr(self, '_used_temps', set()):
                     continue
-                self._output.append(f"    {line};")
+                self._output.append(f"    {line};{self._addr_comment(instr)}")
             else:
                 self._output.append(f"    {instr}")
         # Handle control flow from branch instructions
@@ -937,6 +961,20 @@ class PrettyPrinter:
         )
         return f"{callee_str}({args_str})"
     
+    def _addr_comment(self, instr) -> str:
+        """Return a trailing ` // 0x...` source-address comment for an instruction.
+
+        Only emitted when addr_comments is enabled and the instruction carries a
+        non-zero source address; otherwise an empty string. Safe against
+        pseudo-instructions (phi/control-flow) that lack an address.
+        """
+        if not self.addr_comments:
+            return ""
+        addr = getattr(instr, "address", 0)
+        if not addr:
+            return ""
+        return f"  // 0x{addr:x}"
+
     def _resolve_call_target(self, addr: int) -> Optional[str]:
         """Resolve an address to a named function using Vivisect's analysis."""
         if addr in self._name_cache:
@@ -948,13 +986,7 @@ class PrettyPrinter:
             if func is not None:
                 raw_name = self._vw.getName(addr)
                 if raw_name:
-                    # Vivisect names PLT functions as 'binary.plt_<funcname>'
-                    # e.g. 'sh.plt_getuid' → 'getuid'
-                    # Strip module prefix (everything before last .)
-                    parts = raw_name.split('.')
-                    base_name = parts[-1]
-                    # Strip 'plt_' prefix to get the actual function name
-                    actual_name = base_name[4:] if base_name.startswith('plt_') else base_name
+                    actual_name = clean_func_name(raw_name)
                     self._name_cache[addr] = actual_name
                     return actual_name
         except Exception:
