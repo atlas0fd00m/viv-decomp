@@ -108,6 +108,32 @@ between symbolik lift and structural fallback). Real ARM bin: 15 funcs →
 25 blocks/140 instr, 12 funcs per-instr IR. Follow-ups: Thumb, AArch64,
 mov pc,lr as return, push/pop stack memrefs.
 
+## Function-name resolution for headers (PR#59)
+- Header + JSON `func_name` now resolve a cleaned workspace symbol name instead
+  of bare `func_<va>` when caller omits name (GUI/extraction path).
+- `dec_engine/dec_impl/output/pretty.py`: module-level `clean_func_name()`
+  strips module prefix + `plt_` tag (`true.plt___cxa_finalize` →
+  `__cxa_finalize`); `_resolve_call_target` uses it (de-duplicated).
+- `viv_decomp/decompiler.py`: `_resolve_header_name()`; JSON uses same value.
+- `viv_decomp/workspace_builder.py`: `_func_label()` cleans names.
+- +10 tests (test_func_names.py); full suite **572 passed, 4 skipped**.
+  Real /usr/bin/true: header + JSON `__cxa_finalize`/`init_function` end-to-end.
+- Open PR#59 (self-review COMMENT id 6529407486).
+
+## Assembly-mnemonic comments on output (PR#60)
+- `dec_engine/dec_impl/output/pretty.py`: `_addr_comment` now appends the
+  original assembly mnemonic after the source address
+  (` // 0x2002004: sub`), resolved from the live workspace by instruction
+  address via `vw.parseOpcode` (works for both symbolik and arch-translator
+  paths — Vivisect effects carry only `va`, so the mnemonic is decoded from
+  the workspace at print time, cached per-address). Additive, on by default
+  (`asm_comments=True`), disable to opt out.
+- +7 tests (test_asm_comments.py: fake-vw mnemonic resolution, unknown addr,
+  no-workspace, parse-raise safety, disable-guard); 579 passed, 4 skipped.
+  Real /usr/bin/true: `sub`/`mov`/`call`/`add`/`ret` mnemonics end-to-end.
+- Stacked on PR#58 (`s8-addr-comments`) + PR#59 (`s8-func-names`).
+- Open PR#60 (self-review to post).
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).

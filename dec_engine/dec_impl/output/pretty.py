@@ -72,6 +72,12 @@ class PrettyPrinter:
         # decompiled statement mapping it back to the original instruction
         # address (RE feature; on by default, off via addr_comments=False).
         self.addr_comments = True
+        # Original-assembly annotations: append the resolved instruction
+        # mnemonic (e.g. `  // 0x1040: movl`) next to the source address so each
+        # decompiled line maps back to the machine instruction it came from
+        # (RE feature; on by default, off via asm_comments=False).
+        self.asm_comments = True
+        self._asm_cache: dict[int, str] = {}
         # Structured control flow data
         self._dominators: dict[int, Optional[int]] = {}  # idom map
         self._natural_loops: list[dict] = []  # [{header, body_addrs, back_edges}]
@@ -962,18 +968,41 @@ class PrettyPrinter:
         return f"{callee_str}({args_str})"
     
     def _addr_comment(self, instr) -> str:
-        """Return a trailing ` // 0x...` source-address comment for an instruction.
+        """Return a trailing ` // 0x...[: mnemonic]` source comment for an instr.
 
-        Only emitted when addr_comments is enabled and the instruction carries a
-        non-zero source address; otherwise an empty string. Safe against
-        pseudo-instructions (phi/control-flow) that lack an address.
+        When ``asm_comments`` is enabled the original assembly mnemonic is
+        appended after the address (e.g. `` // 0x1040: movl``), resolved from
+        the live workspace by instruction address. Only emitted when
+        addr_comments is enabled and the instruction carries a non-zero source
+        address; otherwise an empty string. Safe against pseudo-instructions
+        (phi/control-flow) that lack an address or lack a decodable opcode.
         """
         if not self.addr_comments:
             return ""
         addr = getattr(instr, "address", 0)
         if not addr:
             return ""
-        return f"  // 0x{addr:x}"
+        comment = f"  // 0x{addr:x}"
+        if self.asm_comments and self._vw:
+            mnem = self._asm_for(addr)
+            if mnem:
+                comment += f": {mnem}"
+        return comment
+
+    def _asm_for(self, addr: int) -> str:
+        """Resolve the original assembly mnemonic at ``addr`` from the live
+        workspace with a small per-address cache. Returns \"\" when the address
+        has no decodable opcode (e.g. data or pseudo-instr)."""
+        if addr in self._asm_cache:
+            return self._asm_cache[addr]
+        mnem = ""
+        try:
+            op = self._vw.parseOpcode(addr)
+            mnem = getattr(op, "mnem", "")
+        except Exception:
+            mnem = ""
+        self._asm_cache[addr] = mnem or ""
+        return self._asm_cache[addr]
 
     def _resolve_call_target(self, addr: int) -> Optional[str]:
         """Resolve an address to a named function using Vivisect's analysis."""
