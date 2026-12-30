@@ -71,6 +71,33 @@ class TestFeatureExtractor:
         assert p_ex.features[2] == 1.0  # memaddr
         assert p_ex.label == "void*"
 
+    def test_load_target_feature(self):
+        # a variable assigned from a memory read is a load target (idx 7)
+        from dec_engine.dec_impl.ir.expression import MemRef, Var
+        g = _g()
+        bb = next(iter(g.blocks.values()))
+        p = _var("p", 64)
+        x = _var("x", 32)
+        from dec_engine.dec_impl.ir.expression import Size
+        src = MemRef(base=p, offset=_const(0), size=Size.SIZE_32)
+        bb.instructions = [_assignment(x, src)]
+        examples = extract(g)
+        x_ex = next(e for e in examples if e.var == "x")
+        assert x_ex.features[7] == 1.0  # load target
+        # p (the memref base) is a memory address, not a load target
+        p_ex = next(e for e in examples if e.var == "p")
+        assert p_ex.features[7] == 0.0
+
+    def test_no_load_feature_without_memref(self):
+        # plain register assignment: no memory read -> load stays 0
+        g = _g()
+        bb = next(iter(g.blocks.values()))
+        i = _var("i", 32)
+        bb.instructions = [_assignment(i, _const(0))]
+        examples = extract(g)
+        assert len(examples) == 1
+        assert examples[0].features[7] == 0.0
+
     def test_label_by_size(self):
         assert _make_datatype("long", 64).name == "long"
         assert _make_datatype("char", 8).size.value == 8
