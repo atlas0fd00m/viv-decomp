@@ -97,6 +97,19 @@ between symbolik lift and structural fallback). Real ARM bin: 15 funcs →
 25 blocks/140 instr, 12 funcs per-instr IR. Follow-ups: Thumb, AArch64,
 mov pc,lr as return, push/pop stack memrefs.
 
+## Load-target feature fix (PR#61)
+- `dec_engine/dec_impl/ml/features.py`: feature idx 7 (load target from a
+  ReadMemory) was DEAD — `st["load"]` read into the vector but never
+  incremented, so idx 7 was always 0. FIX: `_account_instr` credits `load`
+  whenever an Assignment source is a `MemRef` (a memory load lands in dst),
+  alongside `ptr_src` (idx 3).
+- +2 tests (test_load_target_feature, test_no_load_feature_without_memref);
+  full suite **558 passed, 4 skipped** on clean canonical/main base.
+- Real /usr/bin/true: memory-access fns 0x2002488/0x2002501 now mark true
+  load targets (rbp/rsi/rax from stack-load patterns).
+- Open PR#61 (self-review 6559436357); standalone branch `s8-load-feature` off
+  main (NOT stacked).
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
