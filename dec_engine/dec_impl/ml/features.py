@@ -73,11 +73,13 @@ def _account_instr(instr, stats: Dict):
     if isinstance(instr, fx.Assignment):
         _account_expr(instr.destination, stats, role="dst")
         _account_expr(instr.source, stats, role="src")
-        # if src is a MemRef, dst is pointer-like
+        # if src is a MemRef, dst is pointer-like AND a load target
+        # (a memory read loads a value into dst -> idx 7 "load")
         if isinstance(instr.source, expr.MemRef):
             nm = _name(instr.destination)
             if nm:
                 stats[nm]["ptr_src"] += 1
+                stats[nm]["load"] += 1
     elif isinstance(instr, fx.Call):
         _account_expr(instr.callee, stats, role="callee")
         for a in instr.args:
