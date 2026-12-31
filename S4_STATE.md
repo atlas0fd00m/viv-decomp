@@ -97,6 +97,13 @@ between symbolik lift and structural fallback). Real ARM bin: 15 funcs →
 25 blocks/140 instr, 12 funcs per-instr IR. Follow-ups: Thumb, AArch64,
 mov pc,lr as return, push/pop stack memrefs.
 
+## Per-instruction MIPS lift (PR#52, rebased 2026-12-31)
+PR#52 went `mergeable=False` after #48/#49/#50 merged the ARM lift into the same
+`workspace_builder.py`. Rebased onto 69cb31e keeping BOTH `_build_arm_instructions`
+(main) and `_build_mips_instructions` (PR#52); `get_graph` tries ARM, then MIPS, then
+structural fallback. Merged head: **585 passed, 4 skipped**. PR#52 now mergeable=clean
+(self-review 6259847841 updated in place).
+
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
