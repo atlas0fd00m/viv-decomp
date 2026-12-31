@@ -109,15 +109,35 @@ class ArchSelector:
         self._requested = arch
 
     def context_class(self, vw=None):
-        """Resolve and return the analysis context class."""
+        """Resolve and return the analysis context class.
+
+        If no explicit override was requested and the architecture detected
+        from the workspace has no bundled symbolik context (e.g. arm/aarch64
+        on this Vivisect build), return None rather than silently substituting
+        a mismatched architecture's context. The caller (workspace builder) is
+        expected to fall back to the structural CFG path.
+
+        An explicit override of a bogus arch still falls back to the default,
+        since the user asked for "some" context by name.
+        """
         arch = self._requested
-        if not arch:
-            arch = arch_name_for_workspace(vw) or self.DEFAULT_ARCH
+        if arch:
+            ctx = symbolik_context_for_arch(arch)
+            if ctx is None:
+                logger.warning("No symbolik context for arch=%r; falling back to %s",
+                               arch, self.DEFAULT_ARCH)
+                ctx = symbolik_context_for_arch(self.DEFAULT_ARCH)
+            return ctx
+
+        arch = arch_name_for_workspace(vw) or self.DEFAULT_ARCH
         ctx = symbolik_context_for_arch(arch)
         if ctx is None:
-            logger.warning("No symbolik context for arch=%r; falling back to %s",
-                           arch, self.DEFAULT_ARCH)
-            ctx = symbolik_context_for_arch(self.DEFAULT_ARCH)
+            # Detected arch (e.g. arm) has no symbolik context on this build.
+            # Do NOT substitute amd64: the IR would be wrong for the binary.
+            logger.warning("No symbolik context for detected arch=%r; "
+                           "decompiling structurally (no per-instr IR)",
+                           arch)
+            return None
         return ctx
 
     def instantiate(self, vw=None):

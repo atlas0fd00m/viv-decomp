@@ -1,12 +1,12 @@
 # viv-decomp — Project State (S1–S8 progress)
 
-Handoff doc for resuming work on the decompiler.
+Handoff doc for resuming work on the decompiler. Last updated after the S8
+live-workspace symbolik lift + real-binary validation.
 
-## Current (2026-12-09) active branch & git state
-- **Branch for last work:** `s8-mips-translator` → **PR#52 open**
-  (per-instruction MIPS32 lift via capstone; multi-arch Symboliks backlog).
-- Open PRs (unmerged): #43, #46, #47, #48, #49, #50, #51, #52.
-- Test suite: **559/559 passing** (baseline 555 + 4 endianness MIPS tests).
+## Active branch & git state
+- **Current branch:** `s8-arm-translator` (per-instruction ARM lift, PR#49)
+- Test suite: **545/545 passing** (530 baseline + 15 new)
+- Open PRs: #17/#18/#43/#46/#47 (prior); #48 (multi-arch selector fix); #49 (this)
 
 ## Branch map / PRs
 | Branch | Contents | PR |
@@ -23,6 +23,8 @@ Handoff doc for resuming work on the decompiler.
 | `s8-symbolik-live` | live-vw symbolik lift + real-binary tests | #16 merged |
 | `s8-real-benchmark` | real-corpus benchmark (real ELF binaries) | **#17 open** |
 | `s8-neural-types` | neural type inference (dependency-free ML) | **#18 open** |
+| `s8-multiarch` | multi-arch selector fix + ARM/aarch64 coverage | **#48 open** |
+| `s8-arm-translator` | per-instruction ARM lift via ArmDisasm | **#49 open** |
 
 ## What's done (S1–S8 foundation)
 - **S0/S1** IR layer, builder, formatter, SSA.
@@ -88,21 +90,19 @@ Run: `python tests/benchmarks/run_real_benchmark.py --limit 15 --bin /bin/true`
 call-arg, ptr-src, cmp-const) → pure-Python logistic regression (binary + one-vs-rest)
 → `NeuralTypeInferer` + plugin pass. `getSymbolikGraph` feeds EffectsBuilder → IR.
 
-## Per-instruction MIPS lift (PR#52)
-Vivisect has NO MIPS support (no symbolik context, ELF parser rejects
-e_machine==8). `viv_decomp/mips_translator.py` lifts real MIPS32 via capstone
-(already a dep), endianness from arch name (mipsel/mipsle/le = little —
-"mipsel" ends "el", not "le"). Wired in
-`workspace_builder._build_mips_instructions`; `_build_symbolik` skips archs
-with no native context to prevent wrong-arch fallback. Real mipsel kernel
-.text → 333 blocks/3929 IR via builder. 559/559 pass.
-Open PR#52 (self-review 6259847841).
+## Per-instruction ARM lift (PR#49)
+`viv_decomp/arm_translator.py` decodes real ARM via `envi.archs.arm.ArmDisasm`,
+lifted to IR in `WorkspaceGraphBuilder._build_arm_instructions()` (ARM path
+between symbolik lift and structural fallback). Real ARM bin: 15 funcs →
+25 blocks/140 instr, 12 funcs per-instr IR. Follow-ups: Thumb, AArch64,
+mov pc,lr as return, push/pop stack memrefs.
 
 ## Remaining phases / TODOs
 - **Neural type inference** — extend: SymbolikEmulator for applied effects →
   stronger type evidence; train on real-corpus features (PR#17 data).
 - **Plugin GUI interactivity** — easy interactivity with the Vivisect plugin GUI.
 - **Naming & Comments** — appropriate function names + comments in decompiled output.
+- **Thumb/AArch64 per-instruction lift** — follow-on to PR#49.
 - **LLVM backend** — IR-only, roadmap.
 
 ## GitHub workflow convention
