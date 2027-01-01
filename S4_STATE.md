@@ -114,6 +114,9 @@ lifted to IR and grouped into basic blocks with branch edges. Wired into
 `WorkspaceGraphBuilder._build_a64_instructions()` (aarch64 path). Added dep:
 capstone (lazy-import isolated). Real cross-compiled AArch64 ELF decompiles
 correctly end-to-end (helper/main/register_tm_clones).
+REBASED 2027-01-01 onto current main (69cb31e): #48/#49/#50 added ARM wiring to the
+same workspace_builder.py; kept BOTH `_build_arm_instructions` and `_build_a64_instructions`
+(get_graph: symbolik → ARM → A64 → structural). 579 passed, 6 skipped. mergeable=clean.
 
 ## GitHub workflow convention
 Fork → apply to fork branch → PR against upstream `atlas0fd00m/viv-decomp`.
