@@ -105,6 +105,19 @@ mov pc,lr as return, push/pop stack memrefs.
 - **Thumb/AArch64 per-instruction lift** — follow-on to PR#49.
 - **LLVM backend** — IR-only, roadmap.
 
+## Per-instruction AArch64 lift (PR#51)
+Vivisect's bundled `envi.archs.aarch64` disassembler is BROKEN for common
+instructions (sub/mul/ret/bl/stp/ldp/mov → InvalidInstruction or misdecoded to
+ldr/udf). `viv_decomp/a64_translator.py` provides a deterministic per-instruction
+AArch64 lift via **capstone** (`CS_ARCH_ARM64`) against the live workspace memory,
+lifted to IR and grouped into basic blocks with branch edges. Wired into
+`WorkspaceGraphBuilder._build_a64_instructions()` (aarch64 path). Added dep:
+capstone (lazy-import isolated). Real cross-compiled AArch64 ELF decompiles
+correctly end-to-end (helper/main/register_tm_clones).
+REBASED 2027-01-01 onto current main (69cb31e): #48/#49/#50 added ARM wiring to the
+same workspace_builder.py; kept BOTH `_build_arm_instructions` and `_build_a64_instructions`
+(get_graph: symbolik → ARM → A64 → structural). 579 passed, 6 skipped. mergeable=clean.
+
 ## GitHub workflow convention
 Fork → apply to fork branch → PR against upstream `atlas0fd00m/viv-decomp`.
 gh CLI unauthenticated: use curl + GITHUB_TOKEN. PR `--head` must be
