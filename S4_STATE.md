@@ -4,10 +4,11 @@ Handoff doc for resuming work on the decompiler. Last updated 2027-01-02 after
 rebasing the PPC lift (PR#53).
 
 ## Active branch & git state
-- **Current branch:** `s8-ppc-reb` (rebase of s8-ppc-translator onto 69cb31e)
+- **Current branch:** `s8-ppc-translator` (rebased onto 69cb31e)
 - Test suite: **590/590 passing, 4 skipped** (main baseline 556 + PPC; real-bin
   PPC tests enabled with busybox at ~/.hermes/cache/scratch/busybox-ppc2)
-- PR#53 rebased: mergeable, union of main's ARM + branch's PPC wiring.
+- PR#53 CLOSED (head branch recreated -> GitHub refuses reattach) **superseded by
+  PR#62** (new PR from rebased head f0435f43, mergeable-clean). Self-review 6589818380.
   PR#51 (A64) and #52 (MIPS) already clean; #54 (RISC-V) pending same rebase.
 
 ## Branch map / PRs
