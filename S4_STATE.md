@@ -1,12 +1,14 @@
 # viv-decomp — Project State (S1–S8 progress)
 
-Handoff doc for resuming work on the decompiler. Last updated after the S8
-live-workspace symbolik lift + real-binary validation.
+Handoff doc for resuming work on the decompiler. Last updated 2027-01-02 after
+rebasing the PPC lift (PR#53).
 
 ## Active branch & git state
-- **Current branch:** `s8-arm-translator` (per-instruction ARM lift, PR#49)
-- Test suite: **545/545 passing** (530 baseline + 15 new)
-- Open PRs: #17/#18/#43/#46/#47 (prior); #48 (multi-arch selector fix); #49 (this)
+- **Current branch:** `s8-ppc-reb` (rebase of s8-ppc-translator onto 69cb31e)
+- Test suite: **590/590 passing, 4 skipped** (main baseline 556 + PPC; real-bin
+  PPC tests enabled with busybox at ~/.hermes/cache/scratch/busybox-ppc2)
+- PR#53 rebased: mergeable, union of main's ARM + branch's PPC wiring.
+  PR#51 (A64) and #52 (MIPS) already clean; #54 (RISC-V) pending same rebase.
 
 ## Branch map / PRs
 | Branch | Contents | PR |
